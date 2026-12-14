@@ -44,6 +44,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libimage-exiftool-perl ffmpeg
+      - name: Catalog tests
+        if: runner.os == 'Linux'
+        run: python3 -m unittest discover -s tests -p test_catalog.py
       - name: Resolve dependency lockfile
         run: cargo generate-lockfile
       - name: Upload dependency lockfile for review
