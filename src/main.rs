@@ -464,6 +464,10 @@ impl App {
             let changes = self.privacy.iter().map(|field| Change { field: field.clone(), value: None }).collect();
             self.prepare(changes, false);
         }
+        if ui.button("Preview selected removals across inspected files").clicked() {
+            let changes = self.privacy.iter().map(|field| Change { field: field.clone(), value: None }).collect();
+            self.prepare(changes, true);
+        }
         if ui.button("Export privacy scan (JSON)").clicked() {
             if let Some(path) = rfd::FileDialog::new().set_file_name("privacy-scan.json").save_file() {
                 let report_path = self.selected_report().map(|r| r.path.clone());
@@ -521,6 +525,7 @@ impl App {
         egui::Window::new("Confirm new copies").collapsible(false).resizable(true).show(ctx, |ui| {
             let pending = self.pending.as_ref().expect("pending");
             ui.label("Originals and existing output files will not be overwritten.");
+            ui.label("An unsupported format or failed verification is reported per file; other files continue.");
             egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                 for (source, destination) in &pending.paths {
                     ui.strong(source.display().to_string());
@@ -544,6 +549,13 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
+        if let Some(job) = &self.job {
+            if ctx.input(|i| i.viewport().close_requested()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                job.cancel.store(true, Ordering::Relaxed);
+                self.status = "Cancelling work before exit. Close again when the operation ends.".into();
+            }
+        }
         if self.job.is_none() && self.pending.is_none() {
             let dropped = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
             self.add_paths(dropped, ctx);
