@@ -57,7 +57,7 @@ pub fn run(mut cmd: Command, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
     if !status.success() {
         let mut message = String::new();
         err.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
-        err.take(8192).read_to_string(&mut message).ok();
+        let _ = err.take(8192).read_to_string(&mut message);
         return Err(format!("Tool failed ({status}): {}", message.trim()));
     }
     if out.metadata().map_err(|e| e.to_string())?.len() > MAX_OUTPUT {
