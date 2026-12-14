@@ -113,7 +113,7 @@ fn validate_package(
             return Err("Cancelled".into());
         }
         let entry = archive.by_index(index).map_err(|e| e.to_string())?;
-        let name = entry.name();
+        let name = entry.name().map_err(|e| e.to_string())?;
         let lower = name.to_ascii_lowercase();
         if name.is_empty()
             || name.starts_with('/')
@@ -326,7 +326,7 @@ fn fingerprint(
     let mut total = 0_u64;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(|e| e.to_string())?;
-        let name = entry.name().to_owned();
+        let name = entry.name().map_err(|e| e.to_string())?.into_owned();
         if name == CORE {
             continue;
         }
@@ -390,7 +390,7 @@ pub(crate) fn edit(
             return Err("Cancelled".into());
         }
         let entry = source.by_index(i).map_err(|e| e.to_string())?;
-        if entry.name() == CORE {
+        if entry.name().map_err(|e| e.to_string())? == CORE {
             let options =
                 SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
             zip.start_file(CORE, options).map_err(|e| e.to_string())?;
