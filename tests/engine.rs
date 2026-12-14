@@ -177,3 +177,26 @@ fn metadata_naming_sanitizes_paths_and_verifies_copies() {
     assert!(naming::copy(&source, &next, &AtomicBool::new(true)).is_err());
     assert!(!next.exists());
 }
+
+#[test]
+fn privacy_and_comparison_exports_cover_all_formats() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("synthetic.png");
+    fs::write(&path, PNG).unwrap();
+    let mut before = engine::inspect(&path, &AtomicBool::new(false)).unwrap();
+    before.fields.insert("XMP-dc:Creator".into(), json!("Private author"));
+    let mut after = before.clone();
+    after.path = dir.path().join("cleaned.png");
+    after.fields.remove("XMP-dc:Creator");
+    let differences = engine::compare(&before, &after);
+    for format in [Format::Json, Format::Csv, Format::Text, Format::Markdown] {
+        let compare = export::encode_comparison(&before.path, &after.path, &differences, format).unwrap();
+        let privacy = export::encode_privacy(&before, format).unwrap();
+        assert!(String::from_utf8(compare).unwrap().contains("XMP-dc:Creator"));
+        assert!(String::from_utf8(privacy).unwrap().contains("Private author"));
+    }
+    let json_bytes = export::encode_privacy(&after, Format::Json).unwrap();
+    let scan: serde_json::Value = serde_json::from_slice(&json_bytes).unwrap();
+    assert_eq!(scan["complete_anonymization"], json!(false));
+    assert!(scan["observed_sensitive_fields"].get("XMP-dc:Creator").is_none());
+}
