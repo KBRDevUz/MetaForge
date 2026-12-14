@@ -189,7 +189,11 @@ pub fn edit_copy(input: &Path, output: &Path, changes: &[Change], cancel: &Atomi
     let output = parent.join(output.file_name().ok_or("Invalid output filename")?);
     if fs::symlink_metadata(&output).is_ok() { return Err("Output already exists; nothing overwritten".into()); }
     let executable = tools::locate("exiftool").ok_or("Install ExifTool before editing")?;
+    let before_copy = fs::metadata(&input).map_err(|e| e.to_string())?;
     let original = read_exif(&input, &executable, cancel)?;
+    if original.contains_key("ExifTool:Warning") {
+        return Err("ExifTool reported a warning for the original; editing is disabled to protect it.".into());
+    }
     if original.get("File:FileType").and_then(Value::as_str) != Some(format.as_str()) {
         return Err("The signature and ExifTool file type disagree".into());
     }
@@ -204,6 +208,13 @@ pub fn edit_copy(input: &Path, output: &Path, changes: &[Change], cancel: &Atomi
         staging.write_all(&chunk[..count]).map_err(|e| e.to_string())?;
     }
     staging.as_file().sync_all().map_err(|e| e.to_string())?;
+    let after_copy = fs::metadata(&input).map_err(|e| e.to_string())?;
+    if before_copy.len() != after_copy.len()
+        || before_copy.modified().ok() != after_copy.modified().ok()
+        || staging.as_file().metadata().map_err(|e| e.to_string())?.len() != before_copy.len()
+    {
+        return Err("Original changed during the operation. Inspect it again before editing.".into());
+    }
     drop(src);
     let staging = staging.into_temp_path();
     let staging_path: &Path = staging.as_ref();
@@ -215,6 +226,9 @@ pub fn edit_copy(input: &Path, output: &Path, changes: &[Change], cancel: &Atomi
     cmd.arg(staging_path);
     tools::run(cmd, cancel)?;
     let after = read_exif(staging_path, &executable, cancel)?;
+    if after.contains_key("ExifTool:Warning") {
+        return Err("ExifTool reported a warning while verifying the copy; it was not published.".into());
+    }
     for change in changes {
         match &change.value {
             Some(wanted) if after.get(&change.field).and_then(Value::as_str) == Some(wanted.as_str()) => {}
@@ -225,6 +239,12 @@ pub fn edit_copy(input: &Path, output: &Path, changes: &[Change], cancel: &Atomi
     if after.get("File:FileType") != original.get("File:FileType") ||
         file_format(staging_path)? != format {
         return Err("Output format verification failed".into());
+    }
+    // Protect unrelated fields in the editable and privacy allowlists.
+    for &field in EDIT_FIELDS.iter().chain(PRIVACY_FIELDS.iter()) {
+        if !changes.iter().any(|change| change.field == field) && original.get(field) != after.get(field) {
+            return Err(format!("An unrelated protected field changed: {field}. Copy discarded."));
+        }
     }
     if cancel.load(Ordering::Relaxed) { return Err("Cancelled".into()); }
     fs::OpenOptions::new().write(true).open(staging_path).and_then(|f| f.sync_all()).map_err(|e| e.to_string())?;
