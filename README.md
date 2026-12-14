@@ -10,15 +10,15 @@ MetaForge is an independent local-first metadata desktop toolkit intended for Ru
 
 ## Features in the current source
 - Inspector: filesystem properties, file signatures, grouped embedded metadata from ExifTool, media stream information from ffprobe, and on-demand JPEG/PNG thumbnails.
-- Editor: allowlisted XMP text fields on verified new JPEG, PNG and TIFF copies.
+- Editor: allowlisted XMP fields on JPEG/PNG/TIFF, native FLAC Vorbis Comments, and core properties on verified DOCX/XLSX/PPTX copies.
 - Privacy cleaner: find selected observed location, identity, device and timestamp fields and remove supported tags from new copies.
 - Batch: inspect, retry inspections, apply a common copy edit, export file reports, or create SHA-256-verified copies named from observed metadata.
 - Compare: before/after values, including fields not observed in one report.
 - Export: JSON, CSV, TXT and Markdown file reports; JSON comparison and privacy reports.
-- Session history, progress, cancellation, light/dark/black appearance, file picker and drag-and-drop.
+- Optional local history (off by default), persistent appearance, progress, cancellation, light/dark/black appearance, file picker and drag-and-drop.
 
 ## Format and safety notes
-ExifTool and ffprobe are optional external local tools; their actual coverage depends on the installed version and input. Without them, basic filesystem inspection remains available. Unknown/missing metadata is not fabricated. Current editing is intentionally copy-only and restricted by signature and an allowlist. PDF, audio and document editing, full anonymization, in-place renaming and non-image previews are not yet implemented. JPEG/PNG previews have compressed-file and decoder limits. Metadata-based naming creates new copies, not destructive renames. See [engineering status](docs/status.md).
+ExifTool and ffprobe are optional external local tools; their actual coverage depends on the installed version and input. Without them, basic filesystem inspection remains available. Unknown/missing metadata is not fabricated. Current editing is intentionally copy-only and restricted by signature and an allowlist. FLAC editing preserves non-comment blocks and the audio payload; Office editing verifies other ZIP members by SHA-256. Signed/macro-enabled Office packages are rejected. MP3 and other audio editing, PDF editing, full anonymization, in-place renaming and non-image previews are not yet implemented. Native FLAC/Office inspection does not require ExifTool. JPEG/PNG previews have compressed-file and decoder limits. Metadata-based naming creates new copies, not destructive renames. See [engineering status](docs/status.md).
 
 ## Build from source
 Install stable Rust (edition 2024), a native C/C++ toolchain and, on Windows, Visual Studio Build Tools with the Desktop development with C++ workload. Install a trusted ExifTool and optionally ffprobe separately, add their folders to PATH or place the binaries and their required runtime files in a `tools` directory next to the MetaForge executable.
@@ -48,7 +48,11 @@ No official catalog entry or binary release is published yet. CI includes platfo
 - `src/preview.rs`: bounded local JPEG/PNG thumbnail decoding.
 - `src/naming.rs`: sanitized metadata filenames and verified copy publication.
 - `src/icon.rs` and `build.rs`: application brand icon and Windows resource embedding.
+- `src/flac.rs`: native Vorbis Comment parsing and verified audio preservation.
+- `src/office.rs`: namespace-aware core XML editing and verified package members.
+- `src/preferences.rs`: local appearance and explicit opt-in history persistence.
 - `tests/engine.rs`: synthetic fixture tests and real ExifTool roundtrip.
+- `tests/native_formats.rs`: real silent FLAC and synthetic Office transaction tests (not full document rendering tests).
 
 ## Privacy, security and contributing
 See [PRIVACY.md](PRIVACY.md), [SECURITY.md](SECURITY.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [CHANGELOG.md](CHANGELOG.md). Licensed under [MIT](LICENSE).
