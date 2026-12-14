@@ -36,6 +36,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           METAFORGE_REQUIRE_EXIFTOOL: '1'
+          METAFORGE_REQUIRE_FFPROBE: '1'
         run: cargo test --all-targets
       - name: Windows tests
         if: runner.os == 'Windows'
