@@ -1,13 +1,51 @@
+<p align="center"><img src="assets/logo.svg" width="96" alt="MetaForge logo"></p>
+
 # MetaForge
 
 **Understand Every File. Control Every Detail.**
 
-Local-first standalone metadata toolkit for RustyFiles, licensed under MIT.
+MetaForge is an independent local-first metadata desktop toolkit intended for RustyFiles Community Add-ons. No accounts, telemetry or automatic uploads.
 
-## Status
-Development foundation; not a public release. Windows builds and metadata operations must pass tests before distribution.
+> Development build. Source implementation is available; successful Windows builds, metadata roundtrips and desktop QA must be verified before public release.
 
-## Host integration
-RustyFiles installs standalone ZIP archives verified against SHA-256. On Windows the archive must contain `metaforge.exe` at its root. The host starts community add-ons with `--theme` and `--lang`. Selected-file handoff is not a verified generic host capability; MetaForge will accept file picker, drag-and-drop and positional CLI paths instead.
+## Features in the current source
+- Inspector: filesystem properties, file signatures, grouped embedded metadata from ExifTool, media container and stream information from ffprobe.
+- Editor: allowlisted XMP text fields on verified new JPEG, PNG and TIFF copies.
+- Privacy cleaner: find selected observed location, identity, device and timestamp fields and remove supported tags from new copies.
+- Batch: inspect, retry inspections, apply a common copy edit, export file reports.
+- Compare: before/after values, including fields not observed in one report.
+- Export: JSON, CSV, TXT and Markdown file reports; JSON comparison and privacy reports.
+- Session history, progress, cancellation, light/dark/black appearance, file picker and drag-and-drop.
 
-See [integration research](docs/integration.md).
+## Format and safety notes
+ExifTool and ffprobe are optional external local tools; their actual coverage depends on the installed version and input. Without them, basic filesystem inspection remains available. Unknown/missing metadata is not fabricated. Current editing is intentionally copy-only and restricted by signature and an allowlist. PDF, audio and document editing, full anonymization, metadata-based renaming and previews are not yet implemented. See [engineering status](docs/status.md).
+
+## Build from source
+Install stable Rust (edition 2024), a native C/C++ toolchain and, on Windows, Visual Studio Build Tools with the Desktop development with C++ workload. Install a trusted ExifTool and optionally ffprobe separately, add their folders to PATH or place the binaries and their required runtime files in a `tools` directory next to the MetaForge executable.
+
+```sh
+cargo run --release
+cargo test --all-targets
+cargo clippy --all-targets
+cargo fmt --all -- --check
+```
+
+On Linux install the system X11/Wayland, GL and xkbcommon development libraries as listed in CI. With the required ExifTool installed, set `METAFORGE_REQUIRE_EXIFTOOL=1` to require the real metadata roundtrip test. Current supported source targets are Windows x64 and intended ARM64; actual compatibility is subject to CI and manual smoke tests.
+
+## Usage
+Open files through the picker, drag them into the window, or pass paths as positional arguments. In Editor or Privacy cleaner, review the proposed destination and changes, then explicitly confirm. Output files use the suffix `-metaforge`; existing outputs and originals are never replaced. Use Compare to inspect an original and its edited copy. Export reports only when you are comfortable with the embedded personal information they may contain.
+
+## RustyFiles integration
+The host installs SHA-256 verified release ZIPs with `metaforge.exe` at the archive root. Its generic Open action passes `--theme` and `--lang`; selected-file handoff is not a verified generic capability. The initial UI is English. See [integration research](docs/integration.md).
+
+No official catalog entry or binary release is published yet. CI includes platform checks, and the manually triggered Package workflow produces candidate ZIPs and real SHA-256 checksums. Generate a manifest candidate from actual published assets with `tools/catalog.py` only after release verification.
+
+## Architecture
+- `src/engine.rs`: metadata models, file inspection, copy-only mutation and comparison.
+- `src/tools.rs`: bounded local subprocess execution.
+- `src/export.rs`: report formats and spreadsheet-formula safety.
+- `src/main.rs`: egui desktop workspace and background job coordination.
+- `tests/engine.rs`: synthetic fixture tests and real ExifTool roundtrip.
+
+## Privacy, security and contributing
+See [PRIVACY.md](PRIVACY.md), [SECURITY.md](SECURITY.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [CHANGELOG.md](CHANGELOG.md). Licensed under [MIT](LICENSE).
