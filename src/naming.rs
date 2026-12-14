@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::{fs::{self, File}, io::{Read, Write}, path::{Path, PathBuf}, sync::atomic::{AtomicBool, Ordering}};
 
 pub const NAME_FIELDS: &[&str] = &[
-    "XMP-dc:Title", "XMP-dc:Description", "ID3v2_3:Title", "ID3v2_4:Title",
+    "XMP-dc:Title", "XMP-dc:Description", "MP3:TIT2", "FLAC:TITLE", "Office:Title", "ID3v2_3:Title", "ID3v2_4:Title",
     "Vorbis:Title", "PDF:Title", "QuickTime:Title", "IFD0:ImageDescription",
 ];
 
