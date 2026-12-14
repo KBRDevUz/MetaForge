@@ -73,11 +73,12 @@ pub fn extension(path: &Path) -> Option<String> {
     matches!(ext.as_str(), "docx" | "xlsx" | "pptx").then_some(ext)
 }
 
-fn validate_package(archive: &mut ZipArchive<File>, ext: &str, editing: bool) -> Result<(), String> {
+fn validate_package(archive: &mut ZipArchive<File>, ext: &str, editing: bool, cancel: &AtomicBool) -> Result<(), String> {
     if archive.len() > 20000 { return Err("Too many Office package entries".into()); }
     let mut seen = BTreeSet::new();
     let mut total = 0_u64;
     for index in 0..archive.len() {
+        if cancel.load(Ordering::Relaxed) { return Err("Cancelled".into()); }
         let entry = archive.by_index(index).map_err(|e| e.to_string())?;
         let name = entry.name();
         let lower = name.to_ascii_lowercase();
@@ -231,15 +232,15 @@ fn fingerprint(archive: &mut ZipArchive<File>, cancel: &AtomicBool) -> Result<BT
     Ok(result)
 }
 
-pub fn inspect(path: &Path, ext: &str) -> Result<BTreeMap<String, Value>, String> {
+pub fn inspect(path: &Path, ext: &str, cancel: &AtomicBool) -> Result<BTreeMap<String, Value>, String> {
     let mut archive = open_package(path)?;
-    validate_package(&mut archive, ext, false)?;
+    validate_package(&mut archive, ext, false, cancel)?;
     properties(&xml_entry(&mut archive, CORE)?)
 }
 
-pub fn edit(input: &Path, output: &Path, ext: &str, changes: &[Change], cancel: &AtomicBool) -> Result<BTreeMap<String, Value>, String> {
+pub(crate) fn edit(input: &Path, output: &Path, ext: &str, changes: &[Change], cancel: &AtomicBool) -> Result<BTreeMap<String, Value>, String> {
     let mut source = open_package(input)?;
-    validate_package(&mut source, ext, true)?;
+    validate_package(&mut source, ext, true, cancel)?;
     let xml = xml_entry(&mut source, CORE)?;
     let modified = patch(&xml, changes)?;
     let expected = fingerprint(&mut source, cancel)?;
@@ -258,7 +259,7 @@ pub fn edit(input: &Path, output: &Path, ext: &str, changes: &[Change], cancel: 
     }
     zip.finish().map_err(|e| e.to_string())?.sync_all().map_err(|e| e.to_string())?;
     let mut verify = open_package(output)?;
-    validate_package(&mut verify, ext, true)?;
+    validate_package(&mut verify, ext, true, cancel)?;
     if xml_entry(&mut verify, CORE)? != modified || fingerprint(&mut verify, cancel)? != expected {
         return Err("Office package verification failed; copy discarded".into());
     }
