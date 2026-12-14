@@ -5,6 +5,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   format:
     runs-on: ubuntu-latest
@@ -13,7 +16,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-      - run: cargo fmt --all -- --check
+      - name: Check formatting and record exact patch
+        run: |
+          cargo fmt --all
+          git diff --binary > rustfmt.patch
+          git diff --exit-code
+      - name: Upload rustfmt correction patch on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustfmt-patch
+          path: rustfmt.patch
+          if-no-files-found: ignore
   test:
     strategy:
       fail-fast: false
@@ -30,19 +44,27 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libimage-exiftool-perl ffmpeg
+      - name: Resolve dependency lockfile
+        run: cargo generate-lockfile
+      - name: Upload dependency lockfile for review
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-lock
+          path: Cargo.lock
       - name: Clippy
-        run: cargo clippy --all-targets
+        run: cargo clippy --locked --all-targets
       - name: Tests with required ExifTool
         if: runner.os == 'Linux'
         env:
           METAFORGE_REQUIRE_EXIFTOOL: '1'
           METAFORGE_REQUIRE_FFPROBE: '1'
-        run: cargo test --all-targets
+        run: cargo test --locked --all-targets
       - name: Windows tests
         if: runner.os == 'Windows'
-        run: cargo test --all-targets
+        run: cargo test --locked --all-targets
       - name: Build
-        run: cargo build --release
+        run: cargo build --locked --release
   windows-arm64:
     runs-on: windows-latest
     steps:
