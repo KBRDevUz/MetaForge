@@ -105,3 +105,35 @@ fn exiftool_roundtrip_preserves_original_and_verifies_privacy() {
     assert_eq!(reopened.fields.get("XMP-dc:Description"), Some(&json!("Preserve me")));
     assert_eq!(fs::read(input).unwrap(), original_bytes);
 }
+
+#[test]
+fn wav_stream_metadata_from_ffprobe() {
+    if tools::locate("ffprobe").is_none() {
+        assert!(std::env::var_os("METAFORGE_REQUIRE_FFPROBE").is_none(), "ffprobe is required");
+        eprintln!("ffprobe unavailable: media integration not exercised");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("audio.wav");
+    // PCM mono, 16-bit, 8 kHz, 800 silent samples.
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&1636_u32.to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16_u32.to_le_bytes());
+    wav.extend_from_slice(&1_u16.to_le_bytes());
+    wav.extend_from_slice(&1_u16.to_le_bytes());
+    wav.extend_from_slice(&8000_u32.to_le_bytes());
+    wav.extend_from_slice(&16000_u32.to_le_bytes());
+    wav.extend_from_slice(&2_u16.to_le_bytes());
+    wav.extend_from_slice(&16_u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&1600_u32.to_le_bytes());
+    wav.resize(1644, 0);
+    fs::write(&input, wav).unwrap();
+    let report = engine::inspect(&input, &AtomicBool::new(false)).unwrap();
+    assert_eq!(report.format, "WAV");
+    let media = report.fields.get("Media:StreamsAndFormat").expect("ffprobe stream report");
+    assert_eq!(media.pointer("/streams/0/codec_name"), Some(&json!("pcm_s16le")));
+    assert_eq!(media.pointer("/streams/0/sample_rate"), Some(&json!("8000")));
+}
