@@ -12,4 +12,8 @@
 - Add native FLAC Vorbis Comment inspection and copy editing with audio payload SHA-256 verification.
 - Add native Office core property inspection and copy editing with non-core member checksums.
 - Add local preferences, optional history, format-aware editor and native integration tests.
+- Add native MP3 ID3 editing, FFmpeg media previews and optional FFplay playback.
+- Extend all report formats, batch filtering, pause/resume and retry.
+- Pin toolchain and automate source preparation, locked native platform CI, verified packaging and gated draft release creation.
+- Add host installation and upstream PR instructions with mandatory QA checklist.
 - Release remains blocked on build/test results, committed lockfile and manual desktop QA.
