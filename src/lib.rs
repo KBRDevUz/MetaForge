@@ -4,3 +4,6 @@ pub mod tools;
 
 pub mod naming;
 pub mod preview;
+
+pub mod flac;
+pub mod office;
