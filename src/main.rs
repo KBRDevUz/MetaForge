@@ -4,7 +4,7 @@ use eframe::egui::{self, Color32, RichText};
 use metaforge::{
     engine::{self, Change, Report},
     export::{self, Format},
-    tools,
+    naming, preview, tools,
 };
 use std::{
     collections::BTreeSet,
@@ -73,6 +73,8 @@ struct Entry {
 enum Event {
     Inspected(usize, Result<Report, String>),
     Copied(PathBuf, Result<Report, String>),
+    NamedCopy(PathBuf, Result<PathBuf, String>),
+    Previewed(PathBuf, Result<preview::Preview, String>),
     Notice(String),
     Done,
 }
@@ -85,6 +87,7 @@ struct Job {
 struct Pending {
     paths: Vec<(PathBuf, PathBuf)>,
     changes: Vec<Change>,
+    naming: bool,
 }
 
 struct App {
@@ -106,6 +109,9 @@ struct App {
     status: String,
     job: Option<Job>,
     pending: Option<Pending>,
+    name_field: usize,
+    image_preview: Option<(PathBuf, egui::TextureHandle, [u32; 2])>,
+    preview_error: Option<String>,
 }
 
 impl App {
@@ -116,6 +122,7 @@ impl App {
             remove_field: false, privacy: BTreeSet::new(), compare_a: 0, compare_b: 1,
             only_different: true, export_format: Format::Json, history: Vec::new(),
             status: "Ready. Open files to inspect metadata locally.".into(), job: None, pending: None,
+            name_field: 0, image_preview: None, preview_error: None,
         }
     }
 
@@ -147,6 +154,8 @@ impl App {
     fn select(&mut self, index: usize) {
         if self.selected != Some(index) {
             self.selected = Some(index);
+            self.image_preview = None;
+            self.preview_error = None;
             self.privacy.clear();
             self.draft_value.clear();
             self.remove_field = false;
@@ -225,7 +234,78 @@ impl App {
             }
         }
         if paths.is_empty() { self.message("Inspect files first."); return; }
-        self.pending = Some(Pending { paths, changes });
+        self.pending = Some(Pending { paths, changes, naming: false });
+    }
+
+    fn prepare_naming(&mut self) {
+        let field = naming::NAME_FIELDS[self.name_field];
+        let mut paths = Vec::new();
+        let mut used = BTreeSet::new();
+        let mut notices = Vec::new();
+        for entry in &self.entries {
+            if let Some(report) = &entry.report {
+                match naming::destination(report, field) {
+                    Ok(destination) => {
+                        let key = destination.to_string_lossy().to_lowercase();
+                        if used.insert(key) {
+                            paths.push((report.path.clone(), destination));
+                        } else {
+                            notices.push(format!("Naming skipped: {} — duplicate destination", report.path.display()));
+                        }
+                    }
+                    Err(e) => notices.push(format!("Naming skipped: {} — {e}", report.path.display())),
+                }
+            }
+        }
+        for notice in notices { self.message(notice); }
+        if paths.is_empty() {
+            self.message("No usable, non-conflicting metadata filenames. See History.");
+            return;
+        }
+        self.pending = Some(Pending { paths, changes: Vec::new(), naming: true });
+    }
+
+    fn load_preview(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.selected_report().map(|r| r.path.clone()) else { return; };
+        self.image_preview = None;
+        self.preview_error = None;
+        self.start(ctx, 1, move |cancel, sender, ctx| {
+            let result = preview::load(&path, &cancel);
+            let _ = sender.send(Event::Previewed(path, result));
+            ctx.request_repaint();
+        });
+    }
+
+    fn preview_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        Self::heading(ui, "Preview", "Local image thumbnail");
+        let Some(report) = self.selected_report() else {
+            ui.label("Select an inspected file.");
+            return;
+        };
+        let is_image = matches!(report.format.as_str(), "JPEG" | "PNG");
+        let filename = report.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let format = report.format.clone();
+        ui.strong(filename);
+        ui.label(format);
+        ui.separator();
+        if !is_image {
+            ui.label("Image preview is not supported for this format.");
+            return;
+        }
+        if let Some((_, texture, original_size)) = &self.image_preview {
+            let size = texture.size_vec2();
+            let scale = (ui.available_width() / size.x).min(1.0);
+            ui.image((texture.id(), size * scale));
+            ui.label(format!("{} × {} pixels", original_size[0], original_size[1]));
+            ui.label(RichText::new("Raw image orientation; metadata rotation may differ.").weak().small());
+        }
+        if let Some(error) = &self.preview_error { ui.label(error); }
+        if ui.button(if self.image_preview.is_some() { "Reload preview" } else { "Load preview" }).clicked() {
+            self.load_preview(ctx);
+        }
+        ui.separator();
+        if ui.button("Edit metadata").clicked() { self.page = Page::Editor; }
+        if ui.button("Inspect privacy").clicked() { self.page = Page::Privacy; }
     }
 
     fn run_pending(&mut self, ctx: &egui::Context) {
@@ -235,8 +315,12 @@ impl App {
         self.start(ctx, pending.paths.len(), move |cancel, sender, ctx| {
             for (input, output) in pending.paths {
                 if cancel.load(Ordering::Relaxed) { break; }
-                let result = engine::edit_copy(&input, &output, &pending.changes, &cancel);
-                if sender.send(Event::Copied(input, result)).is_err() { break; }
+                let event = if pending.naming {
+                    Event::NamedCopy(input.clone(), naming::copy(&input, &output, &cancel))
+                } else {
+                    Event::Copied(input.clone(), engine::edit_copy(&input, &output, &pending.changes, &cancel))
+                };
+                if sender.send(event).is_err() { break; }
                 ctx.request_repaint();
             }
         });
@@ -280,7 +364,7 @@ impl App {
         });
     }
 
-    fn poll(&mut self) {
+    fn poll(&mut self, ctx: &egui::Context) {
         let mut events = Vec::new();
         let mut finished = false;
         if let Some(job) = &mut self.job {
@@ -324,6 +408,32 @@ impl App {
                             self.message(format!("Verified new copy: {name}"));
                         }
                         Err(e) => self.message(format!("Copy failed: {} — {e}", path.display())),
+                    }
+                }
+                Event::NamedCopy(input, result) => {
+                    match result {
+                        Ok(path) => {
+                            if !self.entries.iter().any(|e| e.path == path) {
+                                self.entries.push(Entry { path: path.clone(), report: None, error: None });
+                            }
+                            self.message(format!("SHA-256 verified named copy: {}", path.display()));
+                        }
+                        Err(e) => self.message(format!("Naming failed: {} — {e}", input.display())),
+                    }
+                }
+                Event::Previewed(path, result) => {
+                    if self.selected_report().is_some_and(|report| report.path == path) {
+                        match result {
+                            Ok(image) => {
+                                let color = egui::ColorImage::from_rgba_unmultiplied(
+                                    [image.width as usize, image.height as usize], &image.rgba,
+                                );
+                                let texture = ctx.load_texture("selected-file-preview", color, egui::TextureOptions::LINEAR);
+                                self.image_preview = Some((path, texture, image.original_size));
+                                self.preview_error = None;
+                            }
+                            Err(error) => self.preview_error = Some(error),
+                        }
                     }
                 }
                 Event::Notice(message) => self.message(message),
@@ -532,8 +642,12 @@ impl App {
                     ui.label(format!("New copy: {}", destination.display()));
                 }
                 ui.separator();
-                for change in &pending.changes {
-                    ui.label(format!("{} → {}", change.field, change.value.as_deref().unwrap_or("[remove]")));
+                if pending.naming {
+                    ui.label("Create byte-for-byte copies with names derived from observed metadata. Original names remain unchanged.");
+                } else {
+                    for change in &pending.changes {
+                        ui.label(format!("{} → {}", change.field, change.value.as_deref().unwrap_or("[remove]")));
+                    }
                 }
             });
             ui.horizontal(|ui| {
@@ -548,7 +662,7 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.poll();
+        self.poll(ctx);
         if let Some(job) = &self.job {
             if ctx.input(|i| i.viewport().close_requested()) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -569,7 +683,7 @@ impl eframe::App for App {
                 ui.separator();
                 if ui.add_enabled(!busy, egui::Button::new("Open files…")).clicked() { self.open(ctx); }
                 if ui.add_enabled(!busy, egui::Button::new("Clear workspace")).clicked() {
-                    self.entries.clear(); self.selected = None; self.privacy.clear(); self.message("Workspace cleared.");
+                    self.entries.clear(); self.selected = None; self.privacy.clear(); self.image_preview = None; self.preview_error = None; self.message("Workspace cleared.");
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(RichText::new("LOCAL ONLY").strong().small());
@@ -599,6 +713,11 @@ impl eframe::App for App {
         });
         if matches!(self.page, Page::Inspector | Page::Editor | Page::Privacy) {
             egui::SidePanel::left("file-list").default_width(230.0).min_width(150.0).show(ctx, |ui| self.file_list(ui));
+        }
+        if self.page == Page::Inspector {
+            egui::SidePanel::right("preview").default_width(245.0).min_width(175.0).show(ctx, |ui| {
+                ui.add_enabled_ui(!busy, |ui| self.preview_panel(ui, ctx));
+            });
         }
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add_enabled_ui(!busy, |ui| match self.page {
@@ -642,6 +761,17 @@ impl eframe::App for App {
                     });
                     ui.separator();
                     self.edit_form(ui, true);
+                    ui.separator();
+                    ui.heading("Metadata-based naming");
+                    ui.label("Copy files with names derived from a real observed text tag.");
+                    egui::ComboBox::from_id_salt("naming-field")
+                        .selected_text(naming::NAME_FIELDS[self.name_field])
+                        .show_ui(ui, |ui| {
+                            for (index, field) in naming::NAME_FIELDS.iter().enumerate() {
+                                ui.selectable_value(&mut self.name_field, index, *field);
+                            }
+                        });
+                    if ui.button("Preview named copies").clicked() { self.prepare_naming(); }
                 }
                 Page::Privacy => self.privacy(ui, ctx),
                 Page::Compare => self.compare(ui, ctx),
