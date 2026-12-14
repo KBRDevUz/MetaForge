@@ -206,14 +206,15 @@ pub fn edit_copy(input: &Path, output: &Path, changes: &[Change], cancel: &Atomi
     staging.as_file().sync_all().map_err(|e| e.to_string())?;
     drop(src);
     let staging = staging.into_temp_path();
+    let staging_path: &Path = staging.as_ref();
     let mut cmd = tools::exiftool(&executable);
     cmd.arg("-overwrite_original");
     for change in changes {
         cmd.arg(format!("-{}={}", change.field, change.value.as_deref().unwrap_or("")));
     }
-    cmd.arg(staging.as_ref() as &Path);
+    cmd.arg(staging_path);
     tools::run(cmd, cancel)?;
-    let after = read_exif(staging.as_ref(), &executable, cancel)?;
+    let after = read_exif(staging_path, &executable, cancel)?;
     for change in changes {
         match &change.value {
             Some(wanted) if after.get(&change.field).and_then(Value::as_str) == Some(wanted.as_str()) => {}
@@ -222,11 +223,11 @@ pub fn edit_copy(input: &Path, output: &Path, changes: &[Change], cancel: &Atomi
         }
     }
     if after.get("File:FileType") != original.get("File:FileType") ||
-        file_format(staging.as_ref())? != format {
+        file_format(staging_path)? != format {
         return Err("Output format verification failed".into());
     }
     if cancel.load(Ordering::Relaxed) { return Err("Cancelled".into()); }
-    File::open(staging.as_ref() as &Path).and_then(|f| f.sync_all()).map_err(|e| e.to_string())?;
+    fs::OpenOptions::new().write(true).open(staging_path).and_then(|f| f.sync_all()).map_err(|e| e.to_string())?;
     staging.persist_noclobber(&output).map_err(|e| e.to_string())?;
     // Publication is the commit point. Finish the report even if cancellation is requested now.
     let mut report = Report { path: output, format, fields: after, warnings: Vec::new() };
