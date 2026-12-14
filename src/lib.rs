@@ -7,3 +7,5 @@ pub mod preview;
 
 pub mod flac;
 pub mod office;
+
+pub mod preferences;
