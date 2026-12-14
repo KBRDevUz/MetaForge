@@ -84,6 +84,7 @@ enum Event {
 struct Job {
     receiver: Receiver<Event>,
     cancel: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     total: usize,
     complete: usize,
 }
@@ -190,18 +191,20 @@ impl App {
     }
 
     fn start<F>(&mut self, ctx: &egui::Context, total: usize, f: F)
-    where F: FnOnce(Arc<AtomicBool>, Sender<Event>, egui::Context) + Send + 'static {
+    where F: FnOnce(Arc<AtomicBool>, Arc<AtomicBool>, Sender<Event>, egui::Context) + Send + 'static {
         if self.job.is_some() { return; }
         let (sender, receiver) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let signal = cancel.clone();
+        let paused = Arc::new(AtomicBool::new(false));
+        let pause_signal = paused.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            f(signal, sender.clone(), ctx.clone());
+            f(signal, pause_signal, sender.clone(), ctx.clone());
             let _ = sender.send(Event::Done);
             ctx.request_repaint();
         });
-        self.job = Some(Job { receiver, cancel, total, complete: 0 });
+        self.job = Some(Job { receiver, cancel, paused, total, complete: 0 });
     }
 
     fn inspect_indices(&mut self, indices: Vec<usize>, ctx: &egui::Context) {
@@ -212,9 +215,9 @@ impl App {
             Some((i, entry.path.clone()))
         }).collect();
         self.status = format!("Inspecting {} file(s)...", tasks.len());
-        self.start(ctx, tasks.len(), move |cancel, sender, ctx| {
+        self.start(ctx, tasks.len(), move |cancel, paused, sender, ctx| {
             for (index, path) in tasks {
-                if cancel.load(Ordering::Relaxed) { break; }
+                if !await_next_file(&cancel, &paused) { break; }
                 let result = engine::inspect(&path, &cancel);
                 if sender.send(Event::Inspected(index, result)).is_err() { break; }
                 ctx.request_repaint();
@@ -296,7 +299,7 @@ impl App {
         let Some(path) = self.selected_report().map(|r| r.path.clone()) else { return; };
         self.image_preview = None;
         self.preview_error = None;
-        self.start(ctx, 1, move |cancel, sender, ctx| {
+        self.start(ctx, 1, move |cancel, _paused, sender, ctx| {
             let result = match media { Some(video) => preview::media(&path, video, &cancel), None => preview::load(&path, &cancel) };
             let _ = sender.send(Event::Previewed(path, result));
             ctx.request_repaint();
@@ -336,7 +339,7 @@ impl App {
             if ui.button("Audio waveform (10 sec)").clicked() { self.load_preview(ctx, Some(false)); }
             if ui.button("Play local clip (30 sec)").clicked() {
                 if let Some(path) = self.selected_report().map(|r| r.path.clone()) {
-                    self.start(ctx, 1, move |cancel, sender, ctx| {
+                    self.start(ctx, 1, move |cancel, _paused, sender, ctx| {
                         let result = preview::play(&path, &cancel);
                         let _ = sender.send(Event::Notice(match result { Ok(()) => "Playback finished.".into(), Err(e) => format!("Playback ended: {e}") }));
                         ctx.request_repaint();
@@ -353,9 +356,9 @@ impl App {
         let Some(pending) = self.pending.take() else { return; };
         if self.job.is_some() { return; }
         self.status = "Writing and verifying new copies...".into();
-        self.start(ctx, pending.paths.len(), move |cancel, sender, ctx| {
+        self.start(ctx, pending.paths.len(), move |cancel, paused, sender, ctx| {
             for (input, output) in pending.paths {
-                if cancel.load(Ordering::Relaxed) { break; }
+                if !await_next_file(&cancel, &paused) { break; }
                 let event = if pending.naming {
                     Event::NamedCopy(input.clone(), naming::copy(&input, &output, &cancel))
                 } else {
@@ -378,7 +381,7 @@ impl App {
         };
         let Some(path) = rfd::FileDialog::new().set_file_name(format!("metadata.{extension}"))
             .add_filter("Report", &[extension]).save_file() else { return; };
-        self.start(ctx, 1, move |cancel, sender, ctx| {
+        self.start(ctx, 1, move |cancel, _paused, sender, ctx| {
             let result = export::encode(&reports, format).and_then(|bytes| {
                 if cancel.load(Ordering::Relaxed) { return Err("Cancelled".into()); }
                 engine::write_new(&path, &bytes)
@@ -395,7 +398,7 @@ impl App {
         let ext = format.extension();
         let Some(path) = rfd::FileDialog::new().set_file_name(format!("comparison.{ext}"))
             .add_filter("Report", &[ext]).save_file() else { return; };
-        self.start(ctx, 1, move |cancel, sender, ctx| {
+        self.start(ctx, 1, move |cancel, _paused, sender, ctx| {
             let result = export::encode_comparison(&before, &after, &differences, format).and_then(|bytes| {
                 if cancel.load(Ordering::Relaxed) { return Err("Cancelled".into()); }
                 engine::write_new(&path, &bytes)
@@ -639,7 +642,7 @@ impl App {
             let ext = format.extension();
             if let Some(path) = rfd::FileDialog::new().set_file_name(format!("privacy-scan.{ext}")).add_filter("Report", &[ext]).save_file() {
                 let Some(report) = self.selected_report().cloned() else { return; };
-                self.start(ctx, 1, move |cancel, sender, ctx| {
+                self.start(ctx, 1, move |cancel, _paused, sender, ctx| {
                     let result = export::encode_privacy(&report, format).and_then(|bytes| {
                         if cancel.load(Ordering::Relaxed) { return Err("Cancelled".into()); }
                         engine::write_new(&path, &bytes)
@@ -720,6 +723,13 @@ impl App {
     }
 }
 
+fn await_next_file(cancel: &AtomicBool, paused: &AtomicBool) -> bool {
+    while paused.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    !cancel.load(Ordering::Relaxed)
+}
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
@@ -757,6 +767,12 @@ impl eframe::App for App {
                 if let Some(job) = &self.job {
                     let progress = job.complete as f32 / job.total.max(1) as f32;
                     ui.add(egui::ProgressBar::new(progress).desired_width(100.0).show_percentage());
+                    if job.total > 1 {
+                        let paused = job.paused.load(Ordering::Relaxed);
+                        if ui.button(if paused { "Resume queue" } else { "Pause queue" }).on_hover_text("Pause between files; the current operation finishes.").clicked() {
+                            job.paused.store(!paused, Ordering::Relaxed);
+                        }
+                    }
                     if ui.button("Cancel").clicked() { job.cancel.store(true, Ordering::Relaxed); }
                 }
             });
