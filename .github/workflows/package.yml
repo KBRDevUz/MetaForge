@@ -60,7 +60,7 @@ jobs:
           ref: ${{ needs.gate.outputs.sha }}
           persist-credentials: false
       - name: Install pinned toolchain
-        run: rustup show
+        run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
       - run: rustup target add ${{ matrix.target }}
       - name: Format and lock gates
         run: |
