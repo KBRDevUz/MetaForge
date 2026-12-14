@@ -40,7 +40,8 @@ fn main() {
         }
         bytes.extend_from_slice(&row);
     }
-    let path = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR")).join("metaforge.ico");
+    let path = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR"))
+        .join("metaforge.ico");
     std::fs::write(&path, bytes).expect("write MetaForge icon");
     winresource::WindowsResource::new()
         .set_icon(path.to_str().expect("Unicode icon path"))

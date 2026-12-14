@@ -1,4 +1,7 @@
-#![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
+#![cfg_attr(
+    all(not(debug_assertions), target_os = "windows"),
+    windows_subsystem = "windows"
+)]
 
 mod icon;
 
@@ -28,10 +31,14 @@ fn main() -> eframe::Result {
         match arg.to_str() {
             Some("--") if !positional => positional = true,
             Some("--theme") if !positional => {
-                if let Some(v) = args.next() { theme = v.to_string_lossy().into_owned(); }
+                if let Some(v) = args.next() {
+                    theme = v.to_string_lossy().into_owned();
+                }
             }
             Some("--lang") if !positional => {
-                if let Some(v) = args.next() { lang = v.to_string_lossy().into_owned(); }
+                if let Some(v) = args.next() {
+                    lang = v.to_string_lossy().into_owned();
+                }
             }
             Some("--version") if !positional => {
                 println!("MetaForge {}", env!("CARGO_PKG_VERSION"));
@@ -42,28 +49,49 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_icon(egui::IconData { rgba: icon::rgba(), width: icon::SIZE, height: icon::SIZE })
+            .with_icon(egui::IconData {
+                rgba: icon::rgba(),
+                width: icon::SIZE,
+                height: icon::SIZE,
+            })
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([1000.0, 600.0]),
         ..Default::default()
     };
-    eframe::run_native("MetaForge", options, Box::new(move |cc| {
-        let mut app = App::new(theme, lang);
-        app.apply_theme(&cc.egui_ctx);
-        app.add_paths(paths, &cc.egui_ctx);
-        Ok(Box::new(app))
-    }))
+    eframe::run_native(
+        "MetaForge",
+        options,
+        Box::new(move |cc| {
+            let mut app = App::new(theme, lang);
+            app.apply_theme(&cc.egui_ctx);
+            app.add_paths(paths, &cc.egui_ctx);
+            Ok(Box::new(app))
+        }),
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Page { Overview, Inspector, Editor, Batch, Privacy, Compare, History, Settings }
+enum Page {
+    Overview,
+    Inspector,
+    Editor,
+    Batch,
+    Privacy,
+    Compare,
+    History,
+    Settings,
+}
 impl Page {
     fn label(self) -> &'static str {
         match self {
-            Self::Overview => "Overview", Self::Inspector => "Inspector",
-            Self::Editor => "Editor", Self::Batch => "Batch tools",
-            Self::Privacy => "Privacy cleaner", Self::Compare => "Compare",
-            Self::History => "History", Self::Settings => "Settings",
+            Self::Overview => "Overview",
+            Self::Inspector => "Inspector",
+            Self::Editor => "Editor",
+            Self::Batch => "Batch tools",
+            Self::Privacy => "Privacy cleaner",
+            Self::Compare => "Compare",
+            Self::History => "History",
+            Self::Settings => "Settings",
         }
     }
 }
@@ -125,22 +153,55 @@ struct App {
 
 impl App {
     fn new(theme: String, lang: String) -> Self {
-        let result = preferences::path().ok_or("No local configuration directory".to_owned())
+        let result = preferences::path()
+            .ok_or("No local configuration directory".to_owned())
             .and_then(|path| preferences::load(&path));
         let (prefs, status) = match result {
-            Ok(prefs) => (prefs, "Ready. Open files to inspect metadata locally.".to_owned()),
-            Err(error) => (preferences::Preferences::default(), format!("Settings not loaded: {error}")),
+            Ok(prefs) => (
+                prefs,
+                "Ready. Open files to inspect metadata locally.".to_owned(),
+            ),
+            Err(error) => (
+                preferences::Preferences::default(),
+                format!("Settings not loaded: {error}"),
+            ),
         };
-        let theme = if matches!(theme.as_str(), "light" | "dark" | "black" | "system") { theme } else { prefs.theme.clone() };
-        let history = if prefs.remember_history { prefs.history.clone() } else { Vec::new() };
+        let theme = if matches!(theme.as_str(), "light" | "dark" | "black" | "system") {
+            theme
+        } else {
+            prefs.theme.clone()
+        };
+        let history = if prefs.remember_history {
+            prefs.history.clone()
+        } else {
+            Vec::new()
+        };
         Self {
-            page: Page::Overview, entries: Vec::new(), selected: None, theme, lang,
-            filter: String::new(), draft_field: 0, draft_value: String::new(),
-            remove_field: false, privacy: BTreeSet::new(), compare_a: 0, compare_b: 1,
-            only_different: true, export_format: Format::Json, history,
-            status, job: None, pending: None, retry_plan: None, batch_filter: String::new(),
-            name_field: 0, image_preview: None, preview_error: None,
-            prefs, prefs_dirty: false,
+            page: Page::Overview,
+            entries: Vec::new(),
+            selected: None,
+            theme,
+            lang,
+            filter: String::new(),
+            draft_field: 0,
+            draft_value: String::new(),
+            remove_field: false,
+            privacy: BTreeSet::new(),
+            compare_a: 0,
+            compare_b: 1,
+            only_different: true,
+            export_format: Format::Json,
+            history,
+            status,
+            job: None,
+            pending: None,
+            retry_plan: None,
+            batch_filter: String::new(),
+            name_field: 0,
+            image_preview: None,
+            preview_error: None,
+            prefs,
+            prefs_dirty: false,
         }
     }
 
@@ -148,11 +209,14 @@ impl App {
         let mut visuals = match self.theme.as_str() {
             "dark" | "black" => egui::Visuals::dark(),
             "system" => match ctx.style().visuals.dark_mode {
-                true => egui::Visuals::dark(), false => egui::Visuals::light(),
+                true => egui::Visuals::dark(),
+                false => egui::Visuals::light(),
             },
             _ => egui::Visuals::light(),
         };
-        if self.theme == "black" { visuals.panel_fill = Color32::BLACK; }
+        if self.theme == "black" {
+            visuals.panel_fill = Color32::BLACK;
+        }
         visuals.selection.bg_fill = Color32::from_rgb(40, 105, 185);
         visuals.selection.stroke.color = Color32::WHITE;
         ctx.set_visuals(visuals);
@@ -162,19 +226,36 @@ impl App {
         let text = text.into();
         self.status = text.clone();
         self.history.push(text);
-        if self.history.len() > 1000 { self.history.remove(0); }
-        if self.prefs.remember_history { self.prefs_dirty = true; }
+        if self.history.len() > 1000 {
+            self.history.remove(0);
+        }
+        if self.prefs.remember_history {
+            self.prefs_dirty = true;
+        }
     }
 
     fn save_preferences(&mut self) {
         self.prefs.history = if self.prefs.remember_history {
-            self.history.iter().rev().take(200).cloned().collect::<Vec<_>>().into_iter().rev().collect()
-        } else { Vec::new() };
+            self.history
+                .iter()
+                .rev()
+                .take(200)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect()
+        } else {
+            Vec::new()
+        };
         self.prefs_dirty = false;
-        let result = preferences::path().ok_or("No local configuration directory".to_owned())
+        let result = preferences::path()
+            .ok_or("No local configuration directory".to_owned())
             .and_then(|path| preferences::save(&path, &self.prefs));
         if let Err(error) = result {
-            self.status = format!("Settings/history could not be saved or cleared: {error}. Previous disk data may remain.");
+            self.status = format!(
+                "Settings/history could not be saved or cleared: {error}. Previous disk data may remain."
+            );
         }
     }
 
@@ -194,8 +275,12 @@ impl App {
     }
 
     fn start<F>(&mut self, ctx: &egui::Context, total: usize, f: F)
-    where F: FnOnce(Arc<AtomicBool>, Arc<AtomicBool>, Sender<Event>, egui::Context) + Send + 'static {
-        if self.job.is_some() { return; }
+    where
+        F: FnOnce(Arc<AtomicBool>, Arc<AtomicBool>, Sender<Event>, egui::Context) + Send + 'static,
+    {
+        if self.job.is_some() {
+            return;
+        }
         let (sender, receiver) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let signal = cancel.clone();
@@ -207,38 +292,64 @@ impl App {
             let _ = sender.send(Event::Done);
             ctx.request_repaint();
         });
-        self.job = Some(Job { receiver, cancel, paused, total, complete: 0 });
+        self.job = Some(Job {
+            receiver,
+            cancel,
+            paused,
+            total,
+            complete: 0,
+        });
     }
 
     fn inspect_indices(&mut self, indices: Vec<usize>, ctx: &egui::Context) {
-        if self.job.is_some() || indices.is_empty() { return; }
-        let tasks: Vec<_> = indices.into_iter().filter_map(|i| {
-            let entry = self.entries.get_mut(i)?;
-            entry.error = None;
-            Some((i, entry.path.clone()))
-        }).collect();
+        if self.job.is_some() || indices.is_empty() {
+            return;
+        }
+        let tasks: Vec<_> = indices
+            .into_iter()
+            .filter_map(|i| {
+                let entry = self.entries.get_mut(i)?;
+                entry.error = None;
+                Some((i, entry.path.clone()))
+            })
+            .collect();
         self.status = format!("Inspecting {} file(s)...", tasks.len());
         self.start(ctx, tasks.len(), move |cancel, paused, sender, ctx| {
             for (index, path) in tasks {
-                if !await_next_file(&cancel, &paused) { break; }
+                if !await_next_file(&cancel, &paused) {
+                    break;
+                }
                 let result = engine::inspect(&path, &cancel);
-                if sender.send(Event::Inspected(index, result)).is_err() { break; }
+                if sender.send(Event::Inspected(index, result)).is_err() {
+                    break;
+                }
                 ctx.request_repaint();
             }
         });
     }
 
     fn add_paths(&mut self, paths: Vec<PathBuf>, ctx: &egui::Context) {
-        if self.job.is_some() || paths.is_empty() { return; }
+        if self.job.is_some() || paths.is_empty() {
+            return;
+        }
         let mut indices = Vec::new();
         for path in paths {
             let path = match engine::source(&path) {
                 Ok(path) => path,
-                Err(e) => { self.message(format!("{}: {e}", path.display())); continue; }
+                Err(e) => {
+                    self.message(format!("{}: {e}", path.display()));
+                    continue;
+                }
             };
-            if self.entries.iter().any(|e| e.path == path) { continue; }
+            if self.entries.iter().any(|e| e.path == path) {
+                continue;
+            }
             let index = self.entries.len();
-            self.entries.push(Entry { path, report: None, error: None });
+            self.entries.push(Entry {
+                path,
+                report: None,
+                error: None,
+            });
             indices.push(index);
         }
         if let Some(&index) = indices.first() {
@@ -256,25 +367,46 @@ impl App {
 
     fn batch_matches(&self, entry: &Entry) -> bool {
         let query = self.batch_filter.trim().to_lowercase();
-        query.is_empty() || entry.path.to_string_lossy().to_lowercase().contains(&query)
-            || entry.report.as_ref().is_some_and(|report| report.format.to_lowercase().contains(&query))
+        query.is_empty()
+            || entry.path.to_string_lossy().to_lowercase().contains(&query)
+            || entry
+                .report
+                .as_ref()
+                .is_some_and(|report| report.format.to_lowercase().contains(&query))
     }
 
     fn prepare(&mut self, changes: Vec<Change>, batch: bool) {
-        if let Err(e) = engine::validate(&changes) { self.message(e); return; }
+        if let Err(e) = engine::validate(&changes) {
+            self.message(e);
+            return;
+        }
         let mut paths = Vec::new();
         for (i, entry) in self.entries.iter().enumerate() {
-            if !batch && self.selected != Some(i) { continue; }
-            if batch && self.page == Page::Batch && !self.batch_matches(entry) { continue; }
+            if !batch && self.selected != Some(i) {
+                continue;
+            }
+            if batch && self.page == Page::Batch && !self.batch_matches(entry) {
+                continue;
+            }
             if let Some(report) = &entry.report {
                 match engine::copy_destination(&report.path) {
                     Ok(output) => paths.push((report.path.clone(), output)),
-                    Err(e) => { self.status = e; return; }
+                    Err(e) => {
+                        self.status = e;
+                        return;
+                    }
                 }
             }
         }
-        if paths.is_empty() { self.message("Inspect files first."); return; }
-        self.pending = Some(Pending { paths, changes, naming: false });
+        if paths.is_empty() {
+            self.message("Inspect files first.");
+            return;
+        }
+        self.pending = Some(Pending {
+            paths,
+            changes,
+            naming: false,
+        });
     }
 
     fn prepare_naming(&mut self) {
@@ -283,7 +415,9 @@ impl App {
         let mut used = BTreeSet::new();
         let mut notices = Vec::new();
         for entry in &self.entries {
-            if !self.batch_matches(entry) { continue; }
+            if !self.batch_matches(entry) {
+                continue;
+            }
             if let Some(report) = &entry.report {
                 match naming::destination(report, field) {
                     Ok(destination) => {
@@ -291,27 +425,43 @@ impl App {
                         if used.insert(key) {
                             paths.push((report.path.clone(), destination));
                         } else {
-                            notices.push(format!("Naming skipped: {} — duplicate destination", report.path.display()));
+                            notices.push(format!(
+                                "Naming skipped: {} — duplicate destination",
+                                report.path.display()
+                            ));
                         }
                     }
-                    Err(e) => notices.push(format!("Naming skipped: {} — {e}", report.path.display())),
+                    Err(e) => {
+                        notices.push(format!("Naming skipped: {} — {e}", report.path.display()))
+                    }
                 }
             }
         }
-        for notice in notices { self.message(notice); }
+        for notice in notices {
+            self.message(notice);
+        }
         if paths.is_empty() {
             self.message("No usable, non-conflicting metadata filenames. See History.");
             return;
         }
-        self.pending = Some(Pending { paths, changes: Vec::new(), naming: true });
+        self.pending = Some(Pending {
+            paths,
+            changes: Vec::new(),
+            naming: true,
+        });
     }
 
     fn load_preview(&mut self, ctx: &egui::Context, media: Option<bool>) {
-        let Some(path) = self.selected_report().map(|r| r.path.clone()) else { return; };
+        let Some(path) = self.selected_report().map(|r| r.path.clone()) else {
+            return;
+        };
         self.image_preview = None;
         self.preview_error = None;
         self.start(ctx, 1, move |cancel, _paused, sender, ctx| {
-            let result = match media { Some(video) => preview::media(&path, video, &cancel), None => preview::load(&path, &cancel) };
+            let result = match media {
+                Some(video) => preview::media(&path, video, &cancel),
+                None => preview::load(&path, &cancel),
+            };
             let _ = sender.send(Event::Previewed(path, result));
             ctx.request_repaint();
         });
@@ -325,7 +475,12 @@ impl App {
         };
         let is_image = matches!(report.format.as_str(), "JPEG" | "PNG");
         let is_media = preview::media_demuxers(&report.format).is_some();
-        let filename = report.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let filename = report
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
         let format = report.format.clone();
         ui.strong(filename);
         ui.label(format);
@@ -338,85 +493,169 @@ impl App {
             let size = texture.size_vec2();
             let scale = (ui.available_width() / size.x).min(1.0);
             ui.image((texture.id(), size * scale));
-            ui.label(format!("{} × {} pixels", original_size[0], original_size[1]));
-            ui.label(RichText::new(if is_image { "Raw image orientation; metadata rotation may differ." } else { "Generated preview dimensions, not source dimensions." }).weak().small());
+            ui.label(format!(
+                "{} × {} pixels",
+                original_size[0], original_size[1]
+            ));
+            ui.label(
+                RichText::new(if is_image {
+                    "Raw image orientation; metadata rotation may differ."
+                } else {
+                    "Generated preview dimensions, not source dimensions."
+                })
+                .weak()
+                .small(),
+            );
         }
-        if let Some(error) = &self.preview_error { ui.label(error); }
+        if let Some(error) = &self.preview_error {
+            ui.label(error);
+        }
         if is_image {
-            if ui.button(if self.image_preview.is_some() { "Reload preview" } else { "Load preview" }).clicked() { self.load_preview(ctx, None); }
+            if ui
+                .button(if self.image_preview.is_some() {
+                    "Reload preview"
+                } else {
+                    "Load preview"
+                })
+                .clicked()
+            {
+                self.load_preview(ctx, None);
+            }
         } else {
             ui.label("Media previews require FFmpeg; playback requires FFplay.");
-            if ui.button("Video frame / artwork").clicked() { self.load_preview(ctx, Some(true)); }
-            if ui.button("Audio waveform (10 sec)").clicked() { self.load_preview(ctx, Some(false)); }
+            if ui.button("Video frame / artwork").clicked() {
+                self.load_preview(ctx, Some(true));
+            }
+            if ui.button("Audio waveform (10 sec)").clicked() {
+                self.load_preview(ctx, Some(false));
+            }
             if ui.button("Play local clip (30 sec)").clicked() {
                 if let Some(path) = self.selected_report().map(|r| r.path.clone()) {
                     self.start(ctx, 1, move |cancel, _paused, sender, ctx| {
                         let result = preview::play(&path, &cancel);
-                        let _ = sender.send(Event::Notice(match result { Ok(()) => "Playback finished.".into(), Err(e) => format!("Playback ended: {e}") }));
+                        let _ = sender.send(Event::Notice(match result {
+                            Ok(()) => "Playback finished.".into(),
+                            Err(e) => format!("Playback ended: {e}"),
+                        }));
                         ctx.request_repaint();
                     });
                 }
             }
         }
         ui.separator();
-        if ui.button("Edit metadata").clicked() { self.page = Page::Editor; }
-        if ui.button("Inspect privacy").clicked() { self.page = Page::Privacy; }
+        if ui.button("Edit metadata").clicked() {
+            self.page = Page::Editor;
+        }
+        if ui.button("Inspect privacy").clicked() {
+            self.page = Page::Privacy;
+        }
     }
 
     fn run_pending(&mut self, ctx: &egui::Context) {
-        let Some(pending) = self.pending.take() else { return; };
-        if self.job.is_some() { return; }
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+        if self.job.is_some() {
+            return;
+        }
         self.status = "Writing and verifying new copies...".into();
         self.retry_plan = Some(pending.clone());
-        self.start(ctx, pending.paths.len(), move |cancel, paused, sender, ctx| {
-            for (input, output) in pending.paths {
-                if !await_next_file(&cancel, &paused) { break; }
-                let event = if pending.naming {
-                    Event::NamedCopy(input.clone(), naming::copy(&input, &output, &cancel))
-                } else {
-                    Event::Copied(input.clone(), engine::edit_copy(&input, &output, &pending.changes, &cancel))
-                };
-                if sender.send(event).is_err() { break; }
-                ctx.request_repaint();
-            }
-        });
+        self.start(
+            ctx,
+            pending.paths.len(),
+            move |cancel, paused, sender, ctx| {
+                for (input, output) in pending.paths {
+                    if !await_next_file(&cancel, &paused) {
+                        break;
+                    }
+                    let event = if pending.naming {
+                        Event::NamedCopy(input.clone(), naming::copy(&input, &output, &cancel))
+                    } else {
+                        Event::Copied(
+                            input.clone(),
+                            engine::edit_copy(&input, &output, &pending.changes, &cancel),
+                        )
+                    };
+                    if sender.send(event).is_err() {
+                        break;
+                    }
+                    ctx.request_repaint();
+                }
+            },
+        );
     }
 
     fn export_reports(&mut self, all: bool, ctx: &egui::Context) {
         let reports: Vec<_> = if all {
-            self.entries.iter().filter(|e| self.page != Page::Batch || self.batch_matches(e)).filter_map(|e| e.report.clone()).collect()
-        } else { self.selected_report().cloned().into_iter().collect() };
-        if reports.is_empty() { self.message("No inspected files to export."); return; }
+            self.entries
+                .iter()
+                .filter(|e| self.page != Page::Batch || self.batch_matches(e))
+                .filter_map(|e| e.report.clone())
+                .collect()
+        } else {
+            self.selected_report().cloned().into_iter().collect()
+        };
+        if reports.is_empty() {
+            self.message("No inspected files to export.");
+            return;
+        }
         let format = self.export_format;
         let extension = match format {
-            Format::Json => "json", Format::Csv => "csv", Format::Text => "txt", Format::Markdown => "md",
+            Format::Json => "json",
+            Format::Csv => "csv",
+            Format::Text => "txt",
+            Format::Markdown => "md",
         };
-        let Some(path) = rfd::FileDialog::new().set_file_name(format!("metadata.{extension}"))
-            .add_filter("Report", &[extension]).save_file() else { return; };
+        let Some(path) = rfd::FileDialog::new()
+            .set_file_name(format!("metadata.{extension}"))
+            .add_filter("Report", &[extension])
+            .save_file()
+        else {
+            return;
+        };
         self.start(ctx, 1, move |cancel, _paused, sender, ctx| {
             let result = export::encode(&reports, format).and_then(|bytes| {
-                if cancel.load(Ordering::Relaxed) { return Err("Cancelled".into()); }
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("Cancelled".into());
+                }
                 engine::write_new(&path, &bytes)
             });
             let _ = sender.send(Event::Notice(match result {
-                Ok(()) => format!("Exported {}", path.display()), Err(e) => format!("Export failed: {e}"),
+                Ok(()) => format!("Exported {}", path.display()),
+                Err(e) => format!("Export failed: {e}"),
             }));
             ctx.request_repaint();
         });
     }
 
-    fn export_comparison(&mut self, before: PathBuf, after: PathBuf, differences: Vec<engine::Difference>, ctx: &egui::Context) {
+    fn export_comparison(
+        &mut self,
+        before: PathBuf,
+        after: PathBuf,
+        differences: Vec<engine::Difference>,
+        ctx: &egui::Context,
+    ) {
         let format = self.export_format;
         let ext = format.extension();
-        let Some(path) = rfd::FileDialog::new().set_file_name(format!("comparison.{ext}"))
-            .add_filter("Report", &[ext]).save_file() else { return; };
+        let Some(path) = rfd::FileDialog::new()
+            .set_file_name(format!("comparison.{ext}"))
+            .add_filter("Report", &[ext])
+            .save_file()
+        else {
+            return;
+        };
         self.start(ctx, 1, move |cancel, _paused, sender, ctx| {
-            let result = export::encode_comparison(&before, &after, &differences, format).and_then(|bytes| {
-                if cancel.load(Ordering::Relaxed) { return Err("Cancelled".into()); }
-                engine::write_new(&path, &bytes)
-            });
+            let result = export::encode_comparison(&before, &after, &differences, format).and_then(
+                |bytes| {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err("Cancelled".into());
+                    }
+                    engine::write_new(&path, &bytes)
+                },
+            );
             let _ = sender.send(Event::Notice(match result {
-                Ok(()) => format!("Exported {}", path.display()), Err(e) => format!("Export failed: {e}"),
+                Ok(()) => format!("Exported {}", path.display()),
+                Err(e) => format!("Export failed: {e}"),
             }));
             ctx.request_repaint();
         });
@@ -428,12 +667,19 @@ impl App {
         if let Some(job) = &mut self.job {
             loop {
                 match job.receiver.try_recv() {
-                    Ok(Event::Done) => { finished = true; break; }
-                    Ok(event) => { job.complete += 1; events.push(event); }
+                    Ok(Event::Done) => {
+                        finished = true;
+                        break;
+                    }
+                    Ok(event) => {
+                        job.complete += 1;
+                        events.push(event);
+                    }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
                         events.push(Event::Notice("Worker disconnected unexpectedly.".into()));
-                        finished = true; break;
+                        finished = true;
+                        break;
                     }
                 }
             }
@@ -458,37 +704,53 @@ impl App {
                         self.message(msg);
                     }
                 }
-                Event::Copied(path, result) => {
-                    match result {
-                        Ok(report) => {
-                            if let Some(plan) = &mut self.retry_plan { plan.paths.retain(|(src, _)| *src != path); }
-                            let name = report.path.display().to_string();
-                            self.entries.push(Entry { path: report.path.clone(), report: Some(report), error: None });
-                            self.message(format!("Verified new copy: {name}"));
+                Event::Copied(path, result) => match result {
+                    Ok(report) => {
+                        if let Some(plan) = &mut self.retry_plan {
+                            plan.paths.retain(|(src, _)| *src != path);
                         }
-                        Err(e) => self.message(format!("Copy failed: {} — {e}", path.display())),
+                        let name = report.path.display().to_string();
+                        self.entries.push(Entry {
+                            path: report.path.clone(),
+                            report: Some(report),
+                            error: None,
+                        });
+                        self.message(format!("Verified new copy: {name}"));
                     }
-                }
-                Event::NamedCopy(input, result) => {
-                    match result {
-                        Ok(path) => {
-                            if let Some(plan) = &mut self.retry_plan { plan.paths.retain(|(src, _)| *src != input); }
-                            if !self.entries.iter().any(|e| e.path == path) {
-                                self.entries.push(Entry { path: path.clone(), report: None, error: None });
-                            }
-                            self.message(format!("SHA-256 verified named copy: {}", path.display()));
+                    Err(e) => self.message(format!("Copy failed: {} — {e}", path.display())),
+                },
+                Event::NamedCopy(input, result) => match result {
+                    Ok(path) => {
+                        if let Some(plan) = &mut self.retry_plan {
+                            plan.paths.retain(|(src, _)| *src != input);
                         }
-                        Err(e) => self.message(format!("Naming failed: {} — {e}", input.display())),
+                        if !self.entries.iter().any(|e| e.path == path) {
+                            self.entries.push(Entry {
+                                path: path.clone(),
+                                report: None,
+                                error: None,
+                            });
+                        }
+                        self.message(format!("SHA-256 verified named copy: {}", path.display()));
                     }
-                }
+                    Err(e) => self.message(format!("Naming failed: {} — {e}", input.display())),
+                },
                 Event::Previewed(path, result) => {
-                    if self.selected_report().is_some_and(|report| report.path == path) {
+                    if self
+                        .selected_report()
+                        .is_some_and(|report| report.path == path)
+                    {
                         match result {
                             Ok(image) => {
                                 let color = egui::ColorImage::from_rgba_unmultiplied(
-                                    [image.width as usize, image.height as usize], &image.rgba,
+                                    [image.width as usize, image.height as usize],
+                                    &image.rgba,
                                 );
-                                let texture = ctx.load_texture("selected-file-preview", color, egui::TextureOptions::LINEAR);
+                                let texture = ctx.load_texture(
+                                    "selected-file-preview",
+                                    color,
+                                    egui::TextureOptions::LINEAR,
+                                );
                                 self.image_preview = Some((path, texture, image.original_size));
                                 self.preview_error = None;
                             }
@@ -502,7 +764,10 @@ impl App {
         }
         if finished {
             if let Some(job) = self.job.take() {
-                self.message(format!("Operation ended: {} of {} task(s) returned results. See History for outcomes.", job.complete, job.total));
+                self.message(format!(
+                    "Operation ended: {} of {} task(s) returned results. See History for outcomes.",
+                    job.complete, job.total
+                ));
             }
         }
     }
@@ -514,7 +779,8 @@ impl App {
     }
 
     fn export_selector(&mut self, ui: &mut egui::Ui) {
-        egui::ComboBox::from_id_salt("export-format").selected_text(format!("{:?}", self.export_format))
+        egui::ComboBox::from_id_salt("export-format")
+            .selected_text(format!("{:?}", self.export_format))
             .show_ui(ui, |ui| {
                 for format in [Format::Json, Format::Csv, Format::Text, Format::Markdown] {
                     ui.selectable_value(&mut self.export_format, format, format!("{format:?}"));
@@ -524,145 +790,287 @@ impl App {
 
     fn file_list(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("FILES").strong().small());
-        egui::ScrollArea::vertical().id_salt("files").show(ui, |ui| {
-            let mut chosen = None;
-            for (i, entry) in self.entries.iter().enumerate() {
-                let name = entry.path.file_name().unwrap_or_default().to_string_lossy();
-                let mark = if entry.error.is_some() { "!" } else if entry.report.is_some() { "✓" } else { "…" };
-                if ui.selectable_label(self.selected == Some(i), format!("{mark}  {name}"))
-                    .on_hover_text(entry.path.display().to_string()).clicked() { chosen = Some(i); }
-            }
-            if let Some(i) = chosen { self.select(i); }
-        });
+        egui::ScrollArea::vertical()
+            .id_salt("files")
+            .show(ui, |ui| {
+                let mut chosen = None;
+                for (i, entry) in self.entries.iter().enumerate() {
+                    let name = entry.path.file_name().unwrap_or_default().to_string_lossy();
+                    let mark = if entry.error.is_some() {
+                        "!"
+                    } else if entry.report.is_some() {
+                        "✓"
+                    } else {
+                        "…"
+                    };
+                    if ui
+                        .selectable_label(self.selected == Some(i), format!("{mark}  {name}"))
+                        .on_hover_text(entry.path.display().to_string())
+                        .clicked()
+                    {
+                        chosen = Some(i);
+                    }
+                }
+                if let Some(i) = chosen {
+                    self.select(i);
+                }
+            });
     }
 
     fn inspector(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        Self::heading(ui, "Inspector", "Actual file properties and embedded metadata");
+        Self::heading(
+            ui,
+            "Inspector",
+            "Actual file properties and embedded metadata",
+        );
         if self.selected_report().is_none() {
             if let Some(entry) = self.selected.and_then(|i| self.entries.get(i)) {
-                ui.label(entry.error.as_deref().unwrap_or("Inspection has not completed."));
+                ui.label(
+                    entry
+                        .error
+                        .as_deref()
+                        .unwrap_or("Inspection has not completed."),
+                );
                 if ui.button("Inspect selected file").clicked() {
-                    if let Some(i) = self.selected { self.inspect_indices(vec![i], ctx); }
+                    if let Some(i) = self.selected {
+                        self.inspect_indices(vec![i], ctx);
+                    }
                 }
-            } else { ui.label("Choose a file or drop one into the window."); }
+            } else {
+                ui.label("Choose a file or drop one into the window.");
+            }
             return;
         }
         ui.horizontal(|ui| {
             ui.label("Filter");
             ui.text_edit_singleline(&mut self.filter);
             self.export_selector(ui);
-            if ui.button("Export").clicked() { self.export_reports(false, ctx); }
+            if ui.button("Export").clicked() {
+                self.export_reports(false, ctx);
+            }
         });
         let report = self.selected_report().expect("selection exists");
         ui.label(RichText::new(report.path.display().to_string()).strong());
-        ui.label(format!("{} • {} observed fields", report.format, report.fields.len()));
-        for warning in &report.warnings { ui.label(RichText::new(warning).color(Color32::from_rgb(190, 120, 20))); }
+        ui.label(format!(
+            "{} • {} observed fields",
+            report.format,
+            report.fields.len()
+        ));
+        for warning in &report.warnings {
+            ui.label(RichText::new(warning).color(Color32::from_rgb(190, 120, 20)));
+        }
         ui.separator();
         let query = self.filter.to_lowercase();
-        let groups: BTreeSet<_> = report.fields.keys().map(|k| k.split(':').next().unwrap_or("Other")).collect();
-        egui::ScrollArea::vertical().id_salt("properties").show(ui, |ui| {
-            for group in groups {
-                let entries: Vec<_> = report.fields.iter().filter(|(k, v)| {
-                    k.split(':').next() == Some(group) &&
-                    (k.to_lowercase().contains(&query) || v.to_string().to_lowercase().contains(&query))
-                }).collect();
-                if entries.is_empty() { continue; }
-                egui::CollapsingHeader::new(format!("{group}  ({})", entries.len()))
-                    .default_open(true).show(ui, |ui| {
-                        egui::Grid::new(("metadata", group)).striped(true).num_columns(2).show(ui, |ui| {
-                            for (field, value) in entries {
-                                ui.label(RichText::new(field).strong());
-                                ui.label(value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string()));
-                                ui.end_row();
-                            }
+        let groups: BTreeSet<_> = report
+            .fields
+            .keys()
+            .map(|k| k.split(':').next().unwrap_or("Other"))
+            .collect();
+        egui::ScrollArea::vertical()
+            .id_salt("properties")
+            .show(ui, |ui| {
+                for group in groups {
+                    let entries: Vec<_> = report
+                        .fields
+                        .iter()
+                        .filter(|(k, v)| {
+                            k.split(':').next() == Some(group)
+                                && (k.to_lowercase().contains(&query)
+                                    || v.to_string().to_lowercase().contains(&query))
+                        })
+                        .collect();
+                    if entries.is_empty() {
+                        continue;
+                    }
+                    egui::CollapsingHeader::new(format!("{group}  ({})", entries.len()))
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            egui::Grid::new(("metadata", group))
+                                .striped(true)
+                                .num_columns(2)
+                                .show(ui, |ui| {
+                                    for (field, value) in entries {
+                                        ui.label(RichText::new(field).strong());
+                                        ui.label(
+                                            value
+                                                .as_str()
+                                                .map(str::to_owned)
+                                                .unwrap_or_else(|| value.to_string()),
+                                        );
+                                        ui.end_row();
+                                    }
+                                });
                         });
-                    });
-            }
-        });
+                }
+            });
     }
 
     fn edit_form(&mut self, ui: &mut egui::Ui, batch: bool) {
         ui.label("Verified copies only. Images use ExifTool; FLAC, simple MP3 ID3 and Office use native parsers.");
-        let format = self.selected_report().map(|r| r.format.clone()).unwrap_or_default();
-        let supported: Vec<_> = engine::EDIT_FIELDS.iter().enumerate().filter(|(_, field)| {
-            batch || engine::field_supported(&format, field)
-        }).collect();
+        let format = self
+            .selected_report()
+            .map(|r| r.format.clone())
+            .unwrap_or_default();
+        let supported: Vec<_> = engine::EDIT_FIELDS
+            .iter()
+            .enumerate()
+            .filter(|(_, field)| batch || engine::field_supported(&format, field))
+            .collect();
         if supported.is_empty() {
             ui.label("No writable fields for this file format.");
             return;
         }
-        if !supported.iter().any(|(index, _)| *index == self.draft_field) {
+        if !supported
+            .iter()
+            .any(|(index, _)| *index == self.draft_field)
+        {
             self.draft_field = supported[0].0;
             self.draft_value.clear();
         }
         let field = engine::EDIT_FIELDS[self.draft_field];
-        egui::ComboBox::from_id_salt("edit-field").selected_text(field).show_ui(ui, |ui| {
-            for (index, name) in supported {
-                if ui.selectable_value(&mut self.draft_field, index, *name).changed() {
-                    self.draft_value.clear();
+        egui::ComboBox::from_id_salt("edit-field")
+            .selected_text(field)
+            .show_ui(ui, |ui| {
+                for (index, name) in supported {
+                    if ui
+                        .selectable_value(&mut self.draft_field, index, *name)
+                        .changed()
+                    {
+                        self.draft_value.clear();
+                    }
                 }
-            }
-        });
+            });
         let field = engine::EDIT_FIELDS[self.draft_field];
         if !batch {
-            let old = self.selected_report().and_then(|r| r.fields.get(field))
-                .map(ToString::to_string).unwrap_or_else(|| "Not observed (may be absent or unsupported)".into());
+            let old = self
+                .selected_report()
+                .and_then(|r| r.fields.get(field))
+                .map(ToString::to_string)
+                .unwrap_or_else(|| "Not observed (may be absent or unsupported)".into());
             ui.label(format!("Observed value: {old}"));
         }
         ui.checkbox(&mut self.remove_field, "Remove this field");
-        ui.add_enabled_ui(!self.remove_field, |ui| { ui.text_edit_multiline(&mut self.draft_value); });
-        if ui.button(if batch { "Preview batch changes" } else { "Preview changes" }).clicked() {
-            let value = if self.remove_field { None } else { Some(self.draft_value.clone()) };
-            self.prepare(vec![Change { field: field.into(), value }], batch);
+        ui.add_enabled_ui(!self.remove_field, |ui| {
+            ui.text_edit_multiline(&mut self.draft_value);
+        });
+        if ui
+            .button(if batch {
+                "Preview batch changes"
+            } else {
+                "Preview changes"
+            })
+            .clicked()
+        {
+            let value = if self.remove_field {
+                None
+            } else {
+                Some(self.draft_value.clone())
+            };
+            self.prepare(
+                vec![Change {
+                    field: field.into(),
+                    value,
+                }],
+                batch,
+            );
         }
     }
 
     fn privacy(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        Self::heading(ui, "Privacy cleaner", "Inspect observed sensitive fields and remove selected tags from a new copy.");
-        let Some(report) = self.selected_report() else { ui.label("Inspect a file first."); return; };
-        let candidates: Vec<_> = engine::privacy_candidates(report).into_iter()
+        Self::heading(
+            ui,
+            "Privacy cleaner",
+            "Inspect observed sensitive fields and remove selected tags from a new copy.",
+        );
+        let Some(report) = self.selected_report() else {
+            ui.label("Inspect a file first.");
+            return;
+        };
+        let candidates: Vec<_> = engine::privacy_candidates(report)
+            .into_iter()
             .map(|field| {
-                let value = report.fields.get(&field).map(ToString::to_string).unwrap_or_default();
+                let value = report
+                    .fields
+                    .get(&field)
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
                 (field, value)
-            }).collect();
+            })
+            .collect();
         ui.label("Location, identity, camera and timestamp information can disclose private details. A clean scan does not prove anonymity.");
-        if candidates.is_empty() { ui.label("No supported sensitive fields observed. Other private data may remain."); }
+        if candidates.is_empty() {
+            ui.label("No supported sensitive fields observed. Other private data may remain.");
+        }
         ui.horizontal(|ui| {
             if ui.button("Select observed fields").clicked() {
                 self.privacy = candidates.iter().map(|(field, _)| field.clone()).collect();
             }
-            if ui.button("Clear selection").clicked() { self.privacy.clear(); }
-        });
-        egui::ScrollArea::vertical().max_height(350.0).show(ui, |ui| {
-            for (field, value) in &candidates {
-                let mut selected = self.privacy.contains(field);
-                if ui.checkbox(&mut selected, field).changed() {
-                    if selected { self.privacy.insert(field.clone()); } else { self.privacy.remove(field); }
-                }
-                ui.label(RichText::new(value).weak());
+            if ui.button("Clear selection").clicked() {
+                self.privacy.clear();
             }
         });
+        egui::ScrollArea::vertical()
+            .max_height(350.0)
+            .show(ui, |ui| {
+                for (field, value) in &candidates {
+                    let mut selected = self.privacy.contains(field);
+                    if ui.checkbox(&mut selected, field).changed() {
+                        if selected {
+                            self.privacy.insert(field.clone());
+                        } else {
+                            self.privacy.remove(field);
+                        }
+                    }
+                    ui.label(RichText::new(value).weak());
+                }
+            });
         if ui.button("Preview removal").clicked() {
-            let changes = self.privacy.iter().map(|field| Change { field: field.clone(), value: None }).collect();
+            let changes = self
+                .privacy
+                .iter()
+                .map(|field| Change {
+                    field: field.clone(),
+                    value: None,
+                })
+                .collect();
             self.prepare(changes, false);
         }
-        if ui.button("Preview selected removals across inspected files").clicked() {
-            let changes = self.privacy.iter().map(|field| Change { field: field.clone(), value: None }).collect();
+        if ui
+            .button("Preview selected removals across inspected files")
+            .clicked()
+        {
+            let changes = self
+                .privacy
+                .iter()
+                .map(|field| Change {
+                    field: field.clone(),
+                    value: None,
+                })
+                .collect();
             self.prepare(changes, true);
         }
         self.export_selector(ui);
         if ui.button("Export privacy scan").clicked() {
             let format = self.export_format;
             let ext = format.extension();
-            if let Some(path) = rfd::FileDialog::new().set_file_name(format!("privacy-scan.{ext}")).add_filter("Report", &[ext]).save_file() {
-                let Some(report) = self.selected_report().cloned() else { return; };
+            if let Some(path) = rfd::FileDialog::new()
+                .set_file_name(format!("privacy-scan.{ext}"))
+                .add_filter("Report", &[ext])
+                .save_file()
+            {
+                let Some(report) = self.selected_report().cloned() else {
+                    return;
+                };
                 self.start(ctx, 1, move |cancel, _paused, sender, ctx| {
                     let result = export::encode_privacy(&report, format).and_then(|bytes| {
-                        if cancel.load(Ordering::Relaxed) { return Err("Cancelled".into()); }
+                        if cancel.load(Ordering::Relaxed) {
+                            return Err("Cancelled".into());
+                        }
                         engine::write_new(&path, &bytes)
                     });
                     let _ = sender.send(Event::Notice(match result {
-                        Ok(()) => format!("Exported {}", path.display()), Err(e) => format!("Export failed: {e}"),
+                        Ok(()) => format!("Exported {}", path.display()),
+                        Err(e) => format!("Export failed: {e}"),
                     }));
                     ctx.request_repaint();
                 });
@@ -671,42 +1079,98 @@ impl App {
     }
 
     fn compare(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        Self::heading(ui, "Compare", "Compare inspected files, including missing and changed fields.");
-        let names: Vec<_> = self.entries.iter().enumerate().filter(|(_, e)| e.report.is_some())
-            .map(|(i, e)| (i, e.path.display().to_string())).collect();
-        if names.len() < 2 { ui.label("Inspect two files to compare."); return; }
-        if !names.iter().any(|(i, _)| *i == self.compare_a) { self.compare_a = names[0].0; }
-        if !names.iter().any(|(i, _)| *i == self.compare_b) { self.compare_b = names[1].0; }
-        for (label, selected) in [("Before", &mut self.compare_a), ("After", &mut self.compare_b)] {
-            let name = names.iter().find(|(i, _)| *i == *selected).map(|(_, n)| n.as_str()).unwrap_or("");
-            egui::ComboBox::from_id_salt(label).selected_text(name).show_ui(ui, |ui| {
-                for (index, name) in &names { ui.selectable_value(selected, *index, name); }
-            });
+        Self::heading(
+            ui,
+            "Compare",
+            "Compare inspected files, including missing and changed fields.",
+        );
+        let names: Vec<_> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.report.is_some())
+            .map(|(i, e)| (i, e.path.display().to_string()))
+            .collect();
+        if names.len() < 2 {
+            ui.label("Inspect two files to compare.");
+            return;
         }
-        let a = self.entries[self.compare_a].report.as_ref().expect("inspected");
-        let b = self.entries[self.compare_b].report.as_ref().expect("inspected");
+        if !names.iter().any(|(i, _)| *i == self.compare_a) {
+            self.compare_a = names[0].0;
+        }
+        if !names.iter().any(|(i, _)| *i == self.compare_b) {
+            self.compare_b = names[1].0;
+        }
+        for (label, selected) in [
+            ("Before", &mut self.compare_a),
+            ("After", &mut self.compare_b),
+        ] {
+            let name = names
+                .iter()
+                .find(|(i, _)| *i == *selected)
+                .map(|(_, n)| n.as_str())
+                .unwrap_or("");
+            egui::ComboBox::from_id_salt(label)
+                .selected_text(name)
+                .show_ui(ui, |ui| {
+                    for (index, name) in &names {
+                        ui.selectable_value(selected, *index, name);
+                    }
+                });
+        }
+        let a = self.entries[self.compare_a]
+            .report
+            .as_ref()
+            .expect("inspected");
+        let b = self.entries[self.compare_b]
+            .report
+            .as_ref()
+            .expect("inspected");
         let differences = engine::compare(a, b);
         let before = a.path.clone();
         let after = b.path.clone();
-        ui.checkbox(&mut self.only_different, "Only changed, newly observed and no longer observed fields");
+        ui.checkbox(
+            &mut self.only_different,
+            "Only changed, newly observed and no longer observed fields",
+        );
         self.export_selector(ui);
-        if ui.button("Export comparison").clicked() { self.export_comparison(before, after, differences.clone(), ctx); }
+        if ui.button("Export comparison").clicked() {
+            self.export_comparison(before, after, differences.clone(), ctx);
+        }
         egui::ScrollArea::both().show(ui, |ui| {
-            egui::Grid::new("comparison").striped(true).num_columns(3).show(ui, |ui| {
-                ui.strong("Field"); ui.strong("Before"); ui.strong("After"); ui.end_row();
-                for d in differences {
-                    if self.only_different && d.before == d.after { continue; }
-                    ui.label(d.field);
-                    ui.label(d.before.map(|v| v.to_string()).unwrap_or_else(|| "Not observed".into()));
-                    ui.label(d.after.map(|v| v.to_string()).unwrap_or_else(|| "Not observed".into()));
+            egui::Grid::new("comparison")
+                .striped(true)
+                .num_columns(3)
+                .show(ui, |ui| {
+                    ui.strong("Field");
+                    ui.strong("Before");
+                    ui.strong("After");
                     ui.end_row();
-                }
-            });
+                    for d in differences {
+                        if self.only_different && d.before == d.after {
+                            continue;
+                        }
+                        ui.label(d.field);
+                        ui.label(
+                            d.before
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "Not observed".into()),
+                        );
+                        ui.label(
+                            d.after
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "Not observed".into()),
+                        );
+                        ui.end_row();
+                    }
+                });
         });
     }
 
     fn confirmation(&mut self, ctx: &egui::Context) {
-        if self.pending.is_none() { return; }
+        if self.pending.is_none() {
+            return;
+        }
         let mut confirmed = false;
         let mut dismissed = false;
         egui::Window::new("Confirm new copies").collapsible(false).resizable(true).show(ctx, |ui| {
@@ -732,8 +1196,12 @@ impl App {
                 dismissed = ui.button("Cancel").clicked();
             });
         });
-        if confirmed { self.run_pending(ctx); }
-        if dismissed { self.pending = None; }
+        if confirmed {
+            self.run_pending(ctx);
+        }
+        if dismissed {
+            self.pending = None;
+        }
     }
 }
 
@@ -751,11 +1219,18 @@ impl eframe::App for App {
             if ctx.input(|i| i.viewport().close_requested()) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 job.cancel.store(true, Ordering::Relaxed);
-                self.status = "Cancelling work before exit. Close again when the operation ends.".into();
+                self.status =
+                    "Cancelling work before exit. Close again when the operation ends.".into();
             }
         }
         if self.job.is_none() && self.pending.is_none() {
-            let dropped = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+            let dropped = ctx.input(|i| {
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .filter_map(|f| f.path.clone())
+                    .collect()
+            });
             self.add_paths(dropped, ctx);
         }
         let busy = self.job.is_some() || self.pending.is_some();
@@ -763,11 +1238,29 @@ impl eframe::App for App {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.heading("MetaForge");
-                ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).weak().small());
+                ui.label(
+                    RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                        .weak()
+                        .small(),
+                );
                 ui.separator();
-                if ui.add_enabled(!busy, egui::Button::new("Open files…")).clicked() { self.open(ctx); }
-                if ui.add_enabled(!busy, egui::Button::new("Clear workspace")).clicked() {
-                    self.entries.clear(); self.selected = None; self.retry_plan = None; self.privacy.clear(); self.image_preview = None; self.preview_error = None; self.message("Workspace cleared.");
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Open files…"))
+                    .clicked()
+                {
+                    self.open(ctx);
+                }
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Clear workspace"))
+                    .clicked()
+                {
+                    self.entries.clear();
+                    self.selected = None;
+                    self.retry_plan = None;
+                    self.privacy.clear();
+                    self.image_preview = None;
+                    self.preview_error = None;
+                    self.message("Workspace cleared.");
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(RichText::new("LOCAL ONLY").strong().small());
@@ -780,34 +1273,71 @@ impl eframe::App for App {
                 ui.label(&self.status);
                 if let Some(job) = &self.job {
                     let progress = job.complete as f32 / job.total.max(1) as f32;
-                    ui.add(egui::ProgressBar::new(progress).desired_width(100.0).show_percentage());
+                    ui.add(
+                        egui::ProgressBar::new(progress)
+                            .desired_width(100.0)
+                            .show_percentage(),
+                    );
                     if job.total > 1 {
                         let paused = job.paused.load(Ordering::Relaxed);
-                        if ui.button(if paused { "Resume queue" } else { "Pause queue" }).on_hover_text("Pause between files; the current operation finishes.").clicked() {
+                        if ui
+                            .button(if paused {
+                                "Resume queue"
+                            } else {
+                                "Pause queue"
+                            })
+                            .on_hover_text("Pause between files; the current operation finishes.")
+                            .clicked()
+                        {
                             job.paused.store(!paused, Ordering::Relaxed);
                         }
                     }
-                    if ui.button("Cancel").clicked() { job.cancel.store(true, Ordering::Relaxed); }
+                    if ui.button("Cancel").clicked() {
+                        job.cancel.store(true, Ordering::Relaxed);
+                    }
                 }
             });
         });
-        egui::SidePanel::left("navigation").resizable(false).exact_width(158.0).show(ctx, |ui| {
-            ui.add_space(14.0);
-            ui.label(RichText::new("WORKSPACE").weak().small());
-            for page in [Page::Overview, Page::Inspector, Page::Editor, Page::Batch, Page::Privacy, Page::Compare, Page::History, Page::Settings] {
-                if ui.selectable_label(self.page == page, page.label()).clicked() { self.page = page; }
-                ui.add_space(5.0);
-            }
-            ui.separator();
-            ui.label(RichText::new("Local metadata toolkit").weak().small());
-        });
+        egui::SidePanel::left("navigation")
+            .resizable(false)
+            .exact_width(158.0)
+            .show(ctx, |ui| {
+                ui.add_space(14.0);
+                ui.label(RichText::new("WORKSPACE").weak().small());
+                for page in [
+                    Page::Overview,
+                    Page::Inspector,
+                    Page::Editor,
+                    Page::Batch,
+                    Page::Privacy,
+                    Page::Compare,
+                    Page::History,
+                    Page::Settings,
+                ] {
+                    if ui
+                        .selectable_label(self.page == page, page.label())
+                        .clicked()
+                    {
+                        self.page = page;
+                    }
+                    ui.add_space(5.0);
+                }
+                ui.separator();
+                ui.label(RichText::new("Local metadata toolkit").weak().small());
+            });
         if matches!(self.page, Page::Inspector | Page::Editor | Page::Privacy) {
-            egui::SidePanel::left("file-list").default_width(230.0).min_width(150.0).show(ctx, |ui| self.file_list(ui));
+            egui::SidePanel::left("file-list")
+                .default_width(230.0)
+                .min_width(150.0)
+                .show(ctx, |ui| self.file_list(ui));
         }
         if self.page == Page::Inspector {
-            egui::SidePanel::right("preview").default_width(245.0).min_width(175.0).show(ctx, |ui| {
-                ui.add_enabled_ui(!busy, |ui| self.preview_panel(ui, ctx));
-            });
+            egui::SidePanel::right("preview")
+                .default_width(245.0)
+                .min_width(175.0)
+                .show(ctx, |ui| {
+                    ui.add_enabled_ui(!busy, |ui| self.preview_panel(ui, ctx));
+                });
         }
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add_enabled_ui(!busy, |ui| match self.page {
@@ -922,7 +1452,11 @@ impl eframe::App for App {
             });
         });
         self.confirmation(ctx);
-        if self.job.is_none() && self.prefs_dirty { self.save_preferences(); }
-        if self.job.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(100)); }
+        if self.job.is_none() && self.prefs_dirty {
+            self.save_preferences();
+        }
+        if self.job.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
     }
 }

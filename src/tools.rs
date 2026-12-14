@@ -12,15 +12,31 @@ use std::{
 pub const MAX_OUTPUT: u64 = 32 * 1024 * 1024;
 
 pub fn locate(name: &str) -> Option<PathBuf> {
-    let filename = if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() };
-    let sibling = env::current_exe().ok()?.parent()?.join("tools").join(&filename);
+    let filename = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    };
+    let sibling = env::current_exe()
+        .ok()?
+        .parent()?
+        .join("tools")
+        .join(&filename);
     if sibling.is_file() {
         return fs::canonicalize(sibling).ok();
     }
-    env::var_os("PATH").into_iter().flat_map(|p| env::split_paths(&p).collect::<Vec<_>>())
+    env::var_os("PATH")
+        .into_iter()
+        .flat_map(|p| env::split_paths(&p).collect::<Vec<_>>())
         .filter(|p| p.is_absolute())
         .map(|p| p.join(&filename))
-        .find_map(|p| if p.is_file() { fs::canonicalize(p).ok() } else { None })
+        .find_map(|p| {
+            if p.is_file() {
+                fs::canonicalize(p).ok()
+            } else {
+                None
+            }
+        })
 }
 
 pub fn run(mut cmd: Command, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
@@ -34,12 +50,19 @@ pub fn run(mut cmd: Command, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
-    if cancel.load(Ordering::Relaxed) { return Err("Cancelled".into()); }
-    let mut child = cmd.spawn().map_err(|e| format!("Could not start tool: {e}"))?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled".into());
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Could not start tool: {e}"))?;
     let start = Instant::now();
     let status = loop {
-        let too_large = [&out, &err].iter().any(|f| f.metadata().map_or(true, |m| m.len() > MAX_OUTPUT));
-        if cancel.load(Ordering::Relaxed) || start.elapsed() > Duration::from_secs(90) || too_large {
+        let too_large = [&out, &err]
+            .iter()
+            .any(|f| f.metadata().map_or(true, |m| m.len() > MAX_OUTPUT));
+        if cancel.load(Ordering::Relaxed) || start.elapsed() > Duration::from_secs(90) || too_large
+        {
             let _ = child.kill();
             let _ = child.wait();
             return Err("Tool cancelled, timed out, or exceeded its output limit".into());
@@ -65,8 +88,12 @@ pub fn run(mut cmd: Command, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
     }
     out.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
-    out.take(MAX_OUTPUT + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > MAX_OUTPUT { return Err("Tool output limit exceeded".into()); }
+    out.take(MAX_OUTPUT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_OUTPUT {
+        return Err("Tool output limit exceeded".into());
+    }
     Ok(bytes)
 }
 
