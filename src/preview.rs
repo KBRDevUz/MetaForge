@@ -31,6 +31,10 @@ pub fn load(path: &Path, cancel: &AtomicBool) -> Result<Preview, String> {
     let image = reader.decode().map_err(|e| format!("Preview unavailable: {e}"))?;
     if cancel.load(Ordering::Relaxed) { return Err("Cancelled".into()); }
     let original_size = [image.width(), image.height()];
-    let thumb = image.thumbnail(480, 480).into_rgba8();
+    let thumb = if image.width() <= 480 && image.height() <= 480 {
+        image.into_rgba8()
+    } else {
+        image.thumbnail(480, 480).into_rgba8()
+    };
     Ok(Preview { width: thumb.width(), height: thumb.height(), original_size, rgba: thumb.into_raw() })
 }
