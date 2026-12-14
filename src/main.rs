@@ -1,0 +1,669 @@
+#![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
+
+use eframe::egui::{self, Color32, RichText};
+use metaforge::{
+    engine::{self, Change, Report},
+    export::{self, Format},
+    tools,
+};
+use std::{
+    collections::BTreeSet,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender, TryRecvError},
+    },
+};
+
+fn main() -> eframe::Result {
+    let mut paths = Vec::new();
+    let mut theme = "light".to_owned();
+    let mut lang = "en".to_owned();
+    let mut args = std::env::args_os().skip(1);
+    let mut positional = false;
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--") if !positional => positional = true,
+            Some("--theme") if !positional => {
+                if let Some(v) = args.next() { theme = v.to_string_lossy().into_owned(); }
+            }
+            Some("--lang") if !positional => {
+                if let Some(v) = args.next() { lang = v.to_string_lossy().into_owned(); }
+            }
+            Some("--version") if !positional => {
+                println!("MetaForge {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            _ => paths.push(PathBuf::from(arg)),
+        }
+    }
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1200.0, 760.0])
+            .with_min_inner_size([840.0, 540.0]),
+        ..Default::default()
+    };
+    eframe::run_native("MetaForge", options, Box::new(move |cc| {
+        let mut app = App::new(theme, lang);
+        app.apply_theme(&cc.egui_ctx);
+        app.add_paths(paths, &cc.egui_ctx);
+        Ok(Box::new(app))
+    }))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page { Overview, Inspector, Editor, Batch, Privacy, Compare, History, Settings }
+impl Page {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Overview => "Overview", Self::Inspector => "Inspector",
+            Self::Editor => "Editor", Self::Batch => "Batch tools",
+            Self::Privacy => "Privacy cleaner", Self::Compare => "Compare",
+            Self::History => "History", Self::Settings => "Settings",
+        }
+    }
+}
+
+struct Entry {
+    path: PathBuf,
+    report: Option<Report>,
+    error: Option<String>,
+}
+enum Event {
+    Inspected(usize, Result<Report, String>),
+    Copied(PathBuf, Result<Report, String>),
+    Notice(String),
+    Done,
+}
+struct Job {
+    receiver: Receiver<Event>,
+    cancel: Arc<AtomicBool>,
+    total: usize,
+    complete: usize,
+}
+struct Pending {
+    paths: Vec<(PathBuf, PathBuf)>,
+    changes: Vec<Change>,
+}
+
+struct App {
+    page: Page,
+    entries: Vec<Entry>,
+    selected: Option<usize>,
+    theme: String,
+    lang: String,
+    filter: String,
+    draft_field: usize,
+    draft_value: String,
+    remove_field: bool,
+    privacy: BTreeSet<String>,
+    compare_a: usize,
+    compare_b: usize,
+    only_different: bool,
+    export_format: Format,
+    history: Vec<String>,
+    status: String,
+    job: Option<Job>,
+    pending: Option<Pending>,
+}
+
+impl App {
+    fn new(theme: String, lang: String) -> Self {
+        Self {
+            page: Page::Overview, entries: Vec::new(), selected: None, theme, lang,
+            filter: String::new(), draft_field: 0, draft_value: String::new(),
+            remove_field: false, privacy: BTreeSet::new(), compare_a: 0, compare_b: 1,
+            only_different: true, export_format: Format::Json, history: Vec::new(),
+            status: "Ready. Open files to inspect metadata locally.".into(), job: None, pending: None,
+        }
+    }
+
+    fn apply_theme(&self, ctx: &egui::Context) {
+        let mut visuals = match self.theme.as_str() {
+            "dark" | "black" => egui::Visuals::dark(),
+            "system" => match ctx.style().visuals.dark_mode {
+                true => egui::Visuals::dark(), false => egui::Visuals::light(),
+            },
+            _ => egui::Visuals::light(),
+        };
+        if self.theme == "black" { visuals.panel_fill = Color32::BLACK; }
+        visuals.selection.bg_fill = Color32::from_rgb(40, 105, 185);
+        visuals.selection.stroke.color = Color32::WHITE;
+        ctx.set_visuals(visuals);
+    }
+
+    fn message(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        self.status = text.clone();
+        self.history.push(text);
+        if self.history.len() > 1000 { self.history.remove(0); }
+    }
+
+    fn selected_report(&self) -> Option<&Report> {
+        self.entries.get(self.selected?)?.report.as_ref()
+    }
+
+    fn select(&mut self, index: usize) {
+        if self.selected != Some(index) {
+            self.selected = Some(index);
+            self.privacy.clear();
+            self.draft_value.clear();
+            self.remove_field = false;
+        }
+    }
+
+    fn start<F>(&mut self, ctx: &egui::Context, total: usize, f: F)
+    where F: FnOnce(Arc<AtomicBool>, Sender<Event>, egui::Context) + Send + 'static {
+        if self.job.is_some() { return; }
+        let (sender, receiver) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let signal = cancel.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            f(signal, sender.clone(), ctx.clone());
+            let _ = sender.send(Event::Done);
+            ctx.request_repaint();
+        });
+        self.job = Some(Job { receiver, cancel, total, complete: 0 });
+    }
+
+    fn inspect_indices(&mut self, indices: Vec<usize>, ctx: &egui::Context) {
+        if self.job.is_some() || indices.is_empty() { return; }
+        let tasks: Vec<_> = indices.into_iter().filter_map(|i| {
+            let entry = self.entries.get_mut(i)?;
+            entry.error = None;
+            Some((i, entry.path.clone()))
+        }).collect();
+        self.status = format!("Inspecting {} file(s)...", tasks.len());
+        self.start(ctx, tasks.len(), move |cancel, sender, ctx| {
+            for (index, path) in tasks {
+                if cancel.load(Ordering::Relaxed) { break; }
+                let result = engine::inspect(&path, &cancel);
+                if sender.send(Event::Inspected(index, result)).is_err() { break; }
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn add_paths(&mut self, paths: Vec<PathBuf>, ctx: &egui::Context) {
+        if self.job.is_some() || paths.is_empty() { return; }
+        let mut indices = Vec::new();
+        for path in paths {
+            let path = match engine::source(&path) {
+                Ok(path) => path,
+                Err(e) => { self.message(format!("{}: {e}", path.display())); continue; }
+            };
+            if self.entries.iter().any(|e| e.path == path) { continue; }
+            let index = self.entries.len();
+            self.entries.push(Entry { path, report: None, error: None });
+            indices.push(index);
+        }
+        if let Some(&index) = indices.first() {
+            self.select(index);
+            self.page = Page::Inspector;
+        }
+        self.inspect_indices(indices, ctx);
+    }
+
+    fn open(&mut self, ctx: &egui::Context) {
+        if let Some(paths) = rfd::FileDialog::new().pick_files() {
+            self.add_paths(paths, ctx);
+        }
+    }
+
+    fn prepare(&mut self, changes: Vec<Change>, batch: bool) {
+        if let Err(e) = engine::validate(&changes) { self.message(e); return; }
+        let mut paths = Vec::new();
+        for (i, entry) in self.entries.iter().enumerate() {
+            if !batch && self.selected != Some(i) { continue; }
+            if let Some(report) = &entry.report {
+                match engine::copy_destination(&report.path) {
+                    Ok(output) => paths.push((report.path.clone(), output)),
+                    Err(e) => { self.status = e; return; }
+                }
+            }
+        }
+        if paths.is_empty() { self.message("Inspect files first."); return; }
+        self.pending = Some(Pending { paths, changes });
+    }
+
+    fn run_pending(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.pending.take() else { return; };
+        if self.job.is_some() { return; }
+        self.status = "Writing and verifying new copies...".into();
+        self.start(ctx, pending.paths.len(), move |cancel, sender, ctx| {
+            for (input, output) in pending.paths {
+                if cancel.load(Ordering::Relaxed) { break; }
+                let result = engine::edit_copy(&input, &output, &pending.changes, &cancel);
+                if sender.send(Event::Copied(input, result)).is_err() { break; }
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn export_reports(&mut self, all: bool, ctx: &egui::Context) {
+        let reports: Vec<_> = if all {
+            self.entries.iter().filter_map(|e| e.report.clone()).collect()
+        } else { self.selected_report().cloned().into_iter().collect() };
+        if reports.is_empty() { self.message("No inspected files to export."); return; }
+        let format = self.export_format;
+        let extension = match format {
+            Format::Json => "json", Format::Csv => "csv", Format::Text => "txt", Format::Markdown => "md",
+        };
+        let Some(path) = rfd::FileDialog::new().set_file_name(format!("metadata.{extension}"))
+            .add_filter("Report", &[extension]).save_file() else { return; };
+        self.start(ctx, 1, move |cancel, sender, ctx| {
+            let result = export::encode(&reports, format).and_then(|bytes| {
+                if cancel.load(Ordering::Relaxed) { return Err("Cancelled".into()); }
+                engine::write_new(&path, &bytes)
+            });
+            let _ = sender.send(Event::Notice(match result {
+                Ok(()) => format!("Exported {}", path.display()), Err(e) => format!("Export failed: {e}"),
+            }));
+            ctx.request_repaint();
+        });
+    }
+
+    fn export_comparison(&mut self, differences: Vec<engine::Difference>, ctx: &egui::Context) {
+        let Some(path) = rfd::FileDialog::new().set_file_name("comparison.json")
+            .add_filter("JSON", &["json"]).save_file() else { return; };
+        self.start(ctx, 1, move |cancel, sender, ctx| {
+            let result = export::comparison_json(&differences).and_then(|bytes| {
+                if cancel.load(Ordering::Relaxed) { return Err("Cancelled".into()); }
+                engine::write_new(&path, &bytes)
+            });
+            let _ = sender.send(Event::Notice(match result {
+                Ok(()) => format!("Exported {}", path.display()), Err(e) => format!("Export failed: {e}"),
+            }));
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll(&mut self) {
+        let mut events = Vec::new();
+        let mut finished = false;
+        if let Some(job) = &mut self.job {
+            loop {
+                match job.receiver.try_recv() {
+                    Ok(Event::Done) => { finished = true; break; }
+                    Ok(event) => { job.complete += 1; events.push(event); }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        events.push(Event::Notice("Worker disconnected unexpectedly.".into()));
+                        finished = true; break;
+                    }
+                }
+            }
+        }
+        for event in events {
+            match event {
+                Event::Inspected(index, result) => {
+                    if let Some(entry) = self.entries.get_mut(index) {
+                        let msg = match result {
+                            Ok(report) => {
+                                let count = report.fields.len();
+                                entry.report = Some(report);
+                                entry.error = None;
+                                format!("Inspected {} — {count} fields", entry.path.display())
+                            }
+                            Err(e) => {
+                                entry.report = None;
+                                entry.error = Some(e.clone());
+                                format!("Inspection failed: {} — {e}", entry.path.display())
+                            }
+                        };
+                        self.message(msg);
+                    }
+                }
+                Event::Copied(path, result) => {
+                    match result {
+                        Ok(report) => {
+                            let name = report.path.display().to_string();
+                            self.entries.push(Entry { path: report.path.clone(), report: Some(report), error: None });
+                            self.message(format!("Verified new copy: {name}"));
+                        }
+                        Err(e) => self.message(format!("Copy failed: {} — {e}", path.display())),
+                    }
+                }
+                Event::Notice(message) => self.message(message),
+                Event::Done => {}
+            }
+        }
+        if finished {
+            if let Some(job) = self.job.take() {
+                self.message(format!("Operation ended: {} of {} task(s) returned results. See History for outcomes.", job.complete, job.total));
+            }
+        }
+    }
+
+    fn heading(ui: &mut egui::Ui, title: &str, subtitle: &str) {
+        ui.heading(title);
+        ui.label(RichText::new(subtitle).weak());
+        ui.add_space(12.0);
+    }
+
+    fn export_selector(&mut self, ui: &mut egui::Ui) {
+        egui::ComboBox::from_id_salt("export-format").selected_text(format!("{:?}", self.export_format))
+            .show_ui(ui, |ui| {
+                for format in [Format::Json, Format::Csv, Format::Text, Format::Markdown] {
+                    ui.selectable_value(&mut self.export_format, format, format!("{format:?}"));
+                }
+            });
+    }
+
+    fn file_list(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("FILES").strong().small());
+        egui::ScrollArea::vertical().id_salt("files").show(ui, |ui| {
+            let mut chosen = None;
+            for (i, entry) in self.entries.iter().enumerate() {
+                let name = entry.path.file_name().unwrap_or_default().to_string_lossy();
+                let mark = if entry.error.is_some() { "!" } else if entry.report.is_some() { "✓" } else { "…" };
+                if ui.selectable_label(self.selected == Some(i), format!("{mark}  {name}"))
+                    .on_hover_text(entry.path.display().to_string()).clicked() { chosen = Some(i); }
+            }
+            if let Some(i) = chosen { self.select(i); }
+        });
+    }
+
+    fn inspector(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        Self::heading(ui, "Inspector", "Actual file properties and embedded metadata");
+        if self.selected_report().is_none() {
+            if let Some(entry) = self.selected.and_then(|i| self.entries.get(i)) {
+                ui.label(entry.error.as_deref().unwrap_or("Inspection has not completed."));
+                if ui.button("Inspect selected file").clicked() {
+                    if let Some(i) = self.selected { self.inspect_indices(vec![i], ctx); }
+                }
+            } else { ui.label("Choose a file or drop one into the window."); }
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Filter");
+            ui.text_edit_singleline(&mut self.filter);
+            self.export_selector(ui);
+            if ui.button("Export").clicked() { self.export_reports(false, ctx); }
+        });
+        let report = self.selected_report().expect("selection exists");
+        ui.label(RichText::new(report.path.display().to_string()).strong());
+        ui.label(format!("{} • {} observed fields", report.format, report.fields.len()));
+        for warning in &report.warnings { ui.label(RichText::new(warning).color(Color32::from_rgb(190, 120, 20))); }
+        ui.separator();
+        let query = self.filter.to_lowercase();
+        let groups: BTreeSet<_> = report.fields.keys().map(|k| k.split(':').next().unwrap_or("Other")).collect();
+        egui::ScrollArea::vertical().id_salt("properties").show(ui, |ui| {
+            for group in groups {
+                let entries: Vec<_> = report.fields.iter().filter(|(k, v)| {
+                    k.split(':').next() == Some(group) &&
+                    (k.to_lowercase().contains(&query) || v.to_string().to_lowercase().contains(&query))
+                }).collect();
+                if entries.is_empty() { continue; }
+                egui::CollapsingHeader::new(format!("{group}  ({})", entries.len()))
+                    .default_open(true).show(ui, |ui| {
+                        egui::Grid::new(("metadata", group)).striped(true).num_columns(2).show(ui, |ui| {
+                            for (field, value) in entries {
+                                ui.label(RichText::new(field).strong());
+                                ui.label(value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string()));
+                                ui.end_row();
+                            }
+                        });
+                    });
+            }
+        });
+    }
+
+    fn edit_form(&mut self, ui: &mut egui::Ui, batch: bool) {
+        ui.label("Verified copy only • JPEG, PNG and TIFF • ExifTool required");
+        let field = engine::EDIT_FIELDS[self.draft_field];
+        egui::ComboBox::from_id_salt("edit-field").selected_text(field).show_ui(ui, |ui| {
+            for (index, name) in engine::EDIT_FIELDS.iter().enumerate() {
+                if ui.selectable_value(&mut self.draft_field, index, *name).changed() {
+                    self.draft_value.clear();
+                }
+            }
+        });
+        let field = engine::EDIT_FIELDS[self.draft_field];
+        if !batch {
+            let old = self.selected_report().and_then(|r| r.fields.get(field))
+                .map(ToString::to_string).unwrap_or_else(|| "Not observed (may be absent or unsupported)".into());
+            ui.label(format!("Observed value: {old}"));
+        }
+        ui.checkbox(&mut self.remove_field, "Remove this field");
+        ui.add_enabled_ui(!self.remove_field, |ui| { ui.text_edit_multiline(&mut self.draft_value); });
+        if ui.button(if batch { "Preview batch changes" } else { "Preview changes" }).clicked() {
+            let value = if self.remove_field { None } else { Some(self.draft_value.clone()) };
+            self.prepare(vec![Change { field: field.into(), value }], batch);
+        }
+    }
+
+    fn privacy(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        Self::heading(ui, "Privacy cleaner", "Inspect observed sensitive fields and remove selected tags from a new copy.");
+        let Some(report) = self.selected_report() else { ui.label("Inspect a file first."); return; };
+        let candidates: Vec<_> = engine::privacy_candidates(report).into_iter()
+            .map(|field| {
+                let value = report.fields.get(&field).map(ToString::to_string).unwrap_or_default();
+                (field, value)
+            }).collect();
+        ui.label("Location, identity, camera and timestamp information can disclose private details. A clean scan does not prove anonymity.");
+        if candidates.is_empty() { ui.label("No supported sensitive fields observed. Other private data may remain."); }
+        ui.horizontal(|ui| {
+            if ui.button("Select observed fields").clicked() {
+                self.privacy = candidates.iter().map(|(field, _)| field.clone()).collect();
+            }
+            if ui.button("Clear selection").clicked() { self.privacy.clear(); }
+        });
+        egui::ScrollArea::vertical().max_height(350.0).show(ui, |ui| {
+            for (field, value) in &candidates {
+                let mut selected = self.privacy.contains(field);
+                if ui.checkbox(&mut selected, field).changed() {
+                    if selected { self.privacy.insert(field.clone()); } else { self.privacy.remove(field); }
+                }
+                ui.label(RichText::new(value).weak());
+            }
+        });
+        if ui.button("Preview removal").clicked() {
+            let changes = self.privacy.iter().map(|field| Change { field: field.clone(), value: None }).collect();
+            self.prepare(changes, false);
+        }
+        if ui.button("Export privacy scan (JSON)").clicked() {
+            if let Some(path) = rfd::FileDialog::new().set_file_name("privacy-scan.json").save_file() {
+                let report_path = self.selected_report().map(|r| r.path.clone());
+                self.start(ctx, 1, move |cancel, sender, ctx| {
+                    let data = serde_json::json!({"file": report_path, "observed_sensitive_fields": candidates, "complete_anonymization": false});
+                    let result = export::privacy_json(&data).and_then(|bytes| {
+                        if cancel.load(Ordering::Relaxed) { return Err("Cancelled".into()); }
+                        engine::write_new(&path, &bytes)
+                    });
+                    let _ = sender.send(Event::Notice(match result {
+                        Ok(()) => format!("Exported {}", path.display()), Err(e) => format!("Export failed: {e}"),
+                    }));
+                    ctx.request_repaint();
+                });
+            }
+        }
+    }
+
+    fn compare(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        Self::heading(ui, "Compare", "Compare inspected files, including missing and changed fields.");
+        let names: Vec<_> = self.entries.iter().enumerate().filter(|(_, e)| e.report.is_some())
+            .map(|(i, e)| (i, e.path.display().to_string())).collect();
+        if names.len() < 2 { ui.label("Inspect two files to compare."); return; }
+        if !names.iter().any(|(i, _)| *i == self.compare_a) { self.compare_a = names[0].0; }
+        if !names.iter().any(|(i, _)| *i == self.compare_b) { self.compare_b = names[1].0; }
+        for (label, selected) in [("Before", &mut self.compare_a), ("After", &mut self.compare_b)] {
+            let name = names.iter().find(|(i, _)| *i == *selected).map(|(_, n)| n.as_str()).unwrap_or("");
+            egui::ComboBox::from_id_salt(label).selected_text(name).show_ui(ui, |ui| {
+                for (index, name) in &names { ui.selectable_value(selected, *index, name); }
+            });
+        }
+        let a = self.entries[self.compare_a].report.as_ref().expect("inspected");
+        let b = self.entries[self.compare_b].report.as_ref().expect("inspected");
+        let differences = engine::compare(a, b);
+        ui.checkbox(&mut self.only_different, "Only changed, added and removed fields");
+        if ui.button("Export comparison (JSON)").clicked() { self.export_comparison(differences.clone(), ctx); }
+        egui::ScrollArea::both().show(ui, |ui| {
+            egui::Grid::new("comparison").striped(true).num_columns(3).show(ui, |ui| {
+                ui.strong("Field"); ui.strong("Before"); ui.strong("After"); ui.end_row();
+                for d in differences {
+                    if self.only_different && d.before == d.after { continue; }
+                    ui.label(d.field);
+                    ui.label(d.before.map(|v| v.to_string()).unwrap_or_else(|| "Not observed".into()));
+                    ui.label(d.after.map(|v| v.to_string()).unwrap_or_else(|| "Not observed".into()));
+                    ui.end_row();
+                }
+            });
+        });
+    }
+
+    fn confirmation(&mut self, ctx: &egui::Context) {
+        if self.pending.is_none() { return; }
+        let mut confirmed = false;
+        let mut dismissed = false;
+        egui::Window::new("Confirm new copies").collapsible(false).resizable(true).show(ctx, |ui| {
+            let pending = self.pending.as_ref().expect("pending");
+            ui.label("Originals and existing output files will not be overwritten.");
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                for (source, destination) in &pending.paths {
+                    ui.strong(source.display().to_string());
+                    ui.label(format!("New copy: {}", destination.display()));
+                }
+                ui.separator();
+                for change in &pending.changes {
+                    ui.label(format!("{} → {}", change.field, change.value.as_deref().unwrap_or("[remove]")));
+                }
+            });
+            ui.horizontal(|ui| {
+                confirmed = ui.button("Create verified copies").clicked();
+                dismissed = ui.button("Cancel").clicked();
+            });
+        });
+        if confirmed { self.run_pending(ctx); }
+        if dismissed { self.pending = None; }
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll();
+        if self.job.is_none() && self.pending.is_none() {
+            let dropped = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+            self.add_paths(dropped, ctx);
+        }
+        let busy = self.job.is_some() || self.pending.is_some();
+        egui::TopBottomPanel::top("header").show(ctx, |ui| {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.heading("MetaForge");
+                ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).weak().small());
+                ui.separator();
+                if ui.add_enabled(!busy, egui::Button::new("Open files…")).clicked() { self.open(ctx); }
+                if ui.add_enabled(!busy, egui::Button::new("Clear workspace")).clicked() {
+                    self.entries.clear(); self.selected = None; self.privacy.clear(); self.message("Workspace cleared.");
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new("LOCAL ONLY").strong().small());
+                });
+            });
+            ui.add_space(8.0);
+        });
+        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(&self.status);
+                if let Some(job) = &self.job {
+                    let progress = job.complete as f32 / job.total.max(1) as f32;
+                    ui.add(egui::ProgressBar::new(progress).desired_width(100.0).show_percentage());
+                    if ui.button("Cancel").clicked() { job.cancel.store(true, Ordering::Relaxed); }
+                }
+            });
+        });
+        egui::SidePanel::left("navigation").resizable(false).exact_width(158.0).show(ctx, |ui| {
+            ui.add_space(14.0);
+            ui.label(RichText::new("WORKSPACE").weak().small());
+            for page in [Page::Overview, Page::Inspector, Page::Editor, Page::Batch, Page::Privacy, Page::Compare, Page::History, Page::Settings] {
+                if ui.selectable_label(self.page == page, page.label()).clicked() { self.page = page; }
+                ui.add_space(5.0);
+            }
+            ui.separator();
+            ui.label(RichText::new("Local metadata toolkit").weak().small());
+        });
+        if matches!(self.page, Page::Inspector | Page::Editor | Page::Privacy) {
+            egui::SidePanel::left("file-list").default_width(230.0).min_width(150.0).show(ctx, |ui| self.file_list(ui));
+        }
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.add_enabled_ui(!busy, |ui| match self.page {
+                Page::Overview => {
+                    Self::heading(ui, "Your metadata workspace", "Understand every file. Control every detail.");
+                    ui.horizontal(|ui| {
+                        ui.group(|ui| { ui.heading(self.entries.len().to_string()); ui.label("Files loaded"); });
+                        ui.group(|ui| { ui.heading(self.entries.iter().filter(|e| e.report.is_some()).count().to_string()); ui.label("Inspected"); });
+                        ui.group(|ui| { ui.heading(self.entries.iter().filter(|e| e.error.is_some()).count().to_string()); ui.label("Errors"); });
+                    });
+                    ui.add_space(14.0);
+                    if ui.button("Open files").clicked() { self.open(ctx); }
+                    ui.label("Drag files anywhere into this window. Embedded metadata requires ExifTool; media stream inspection uses ffprobe.");
+                    ui.separator();
+                    ui.heading("Recent activity");
+                    for event in self.history.iter().rev().take(8) { ui.label(event); }
+                }
+                Page::Inspector => self.inspector(ui, ctx),
+                Page::Editor => {
+                    Self::heading(ui, "Editor", "Change supported XMP text fields without altering the original.");
+                    if self.selected_report().is_some() { self.edit_form(ui, false); }
+                    else { ui.label("Inspect a file and select it in the file list."); }
+                }
+                Page::Batch => {
+                    Self::heading(ui, "Batch tools", "Inspect, export or apply the same verified copy edit to all inspected files.");
+                    ui.horizontal(|ui| {
+                        if ui.button("Inspect all").clicked() { self.inspect_indices((0..self.entries.len()).collect(), ctx); }
+                        if ui.button("Retry errors / unfinished").clicked() {
+                            let indices = self.entries.iter().enumerate().filter(|(_, e)| e.report.is_none() || e.error.is_some()).map(|(i, _)| i).collect();
+                            self.inspect_indices(indices, ctx);
+                        }
+                        self.export_selector(ui);
+                        if ui.button("Export all").clicked() { self.export_reports(true, ctx); }
+                    });
+                    egui::ScrollArea::vertical().max_height(200.0).id_salt("batch-list").show(ui, |ui| {
+                        for e in &self.entries {
+                            let status = if e.error.is_some() { "Failed" } else if e.report.is_some() { "Inspected" } else { "Pending" };
+                            ui.label(format!("{status} — {}", e.path.display()));
+                            if let Some(error) = &e.error { ui.label(error); }
+                        }
+                    });
+                    ui.separator();
+                    self.edit_form(ui, true);
+                }
+                Page::Privacy => self.privacy(ui, ctx),
+                Page::Compare => self.compare(ui, ctx),
+                Page::History => {
+                    Self::heading(ui, "History", "Current session only; no operation history is persisted.");
+                    if ui.button("Clear history").clicked() { self.history.clear(); }
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        for event in self.history.iter().rev() { ui.label(event); ui.separator(); }
+                    });
+                }
+                Page::Settings => {
+                    Self::heading(ui, "Settings", "Appearance, local tools, and application information.");
+                    ui.horizontal(|ui| {
+                        for theme in ["light", "dark", "black", "system"] {
+                            if ui.selectable_value(&mut self.theme, theme.to_owned(), theme).changed() { self.apply_theme(ctx); }
+                        }
+                    });
+                    ui.separator();
+                    ui.strong("Metadata tools");
+                    for tool in ["exiftool", "ffprobe"] {
+                        let value = tools::locate(tool).map(|p| p.display().to_string()).unwrap_or_else(|| "Not found".into());
+                        ui.label(format!("{tool}: {value}"));
+                    }
+                    ui.label("Install trusted tools on PATH, or in the application's tools folder. No automatic downloads.");
+                    ui.separator();
+                    ui.label("Save policy: verified new copies only. Originals are retained as backups.");
+                    ui.label(format!("Host requested language: {}. The initial interface is English.", self.lang));
+                    ui.label("No accounts, telemetry, or cloud uploads. MIT license.");
+                    ui.label(format!("MetaForge {}", env!("CARGO_PKG_VERSION")));
+                    ui.hyperlink_to("Source code", "https://github.com/KBRDevUz/MetaForge");
+                }
+            });
+        });
+        self.confirmation(ctx);
+        if self.job.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(100)); }
+    }
+}
