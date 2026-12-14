@@ -163,7 +163,7 @@ fn metadata_naming_sanitizes_paths_and_verifies_copies() {
     let mut report = engine::inspect(&source, &cancel).unwrap();
     report.fields.insert("XMP-dc:Title".into(), json!("../CON: a/b\\c"));
     let target = naming::destination(&report, "XMP-dc:Title").unwrap();
-    assert_eq!(target.parent(), source.parent());
+    assert_eq!(target.parent().unwrap(), fs::canonicalize(source.parent().unwrap()).unwrap().as_path());
     let name = target.file_name().unwrap().to_str().unwrap();
     assert!(name.starts_with("mf-"));
     assert!(!name.contains(['/', '\\', ':']));
