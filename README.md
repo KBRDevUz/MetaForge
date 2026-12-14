@@ -9,16 +9,16 @@ MetaForge is an independent local-first metadata desktop toolkit intended for Ru
 > Development build. Source implementation is available; successful Windows builds, metadata roundtrips and desktop QA must be verified before public release.
 
 ## Features in the current source
-- Inspector: filesystem properties, file signatures, grouped embedded metadata from ExifTool, media container and stream information from ffprobe.
+- Inspector: filesystem properties, file signatures, grouped embedded metadata from ExifTool, media stream information from ffprobe, and on-demand JPEG/PNG thumbnails.
 - Editor: allowlisted XMP text fields on verified new JPEG, PNG and TIFF copies.
 - Privacy cleaner: find selected observed location, identity, device and timestamp fields and remove supported tags from new copies.
-- Batch: inspect, retry inspections, apply a common copy edit, export file reports.
+- Batch: inspect, retry inspections, apply a common copy edit, export file reports, or create SHA-256-verified copies named from observed metadata.
 - Compare: before/after values, including fields not observed in one report.
 - Export: JSON, CSV, TXT and Markdown file reports; JSON comparison and privacy reports.
 - Session history, progress, cancellation, light/dark/black appearance, file picker and drag-and-drop.
 
 ## Format and safety notes
-ExifTool and ffprobe are optional external local tools; their actual coverage depends on the installed version and input. Without them, basic filesystem inspection remains available. Unknown/missing metadata is not fabricated. Current editing is intentionally copy-only and restricted by signature and an allowlist. PDF, audio and document editing, full anonymization, metadata-based renaming and previews are not yet implemented. See [engineering status](docs/status.md).
+ExifTool and ffprobe are optional external local tools; their actual coverage depends on the installed version and input. Without them, basic filesystem inspection remains available. Unknown/missing metadata is not fabricated. Current editing is intentionally copy-only and restricted by signature and an allowlist. PDF, audio and document editing, full anonymization, in-place renaming and non-image previews are not yet implemented. JPEG/PNG previews have compressed-file and decoder limits. Metadata-based naming creates new copies, not destructive renames. See [engineering status](docs/status.md).
 
 ## Build from source
 Install stable Rust (edition 2024), a native C/C++ toolchain and, on Windows, Visual Studio Build Tools with the Desktop development with C++ workload. Install a trusted ExifTool and optionally ffprobe separately, add their folders to PATH or place the binaries and their required runtime files in a `tools` directory next to the MetaForge executable.
@@ -38,13 +38,16 @@ Open files through the picker, drag them into the window, or pass paths as posit
 ## RustyFiles integration
 The host installs SHA-256 verified release ZIPs with `metaforge.exe` at the archive root. Its generic Open action passes `--theme` and `--lang`; selected-file handoff is not a verified generic capability. The initial UI is English. See [integration research](docs/integration.md).
 
-No official catalog entry or binary release is published yet. CI includes platform checks, and the manually triggered Package workflow produces candidate ZIPs and real SHA-256 checksums. Generate a manifest candidate from actual published assets with `tools/catalog.py` only after release verification.
+No official catalog entry or binary release is published yet. CI includes platform checks and publishes a rustfmt correction patch on formatting failure plus a dependency lockfile for review. After a reviewed Cargo.lock is committed and tests pass, the manually triggered Package workflow can build candidate ZIPs and SHA-256 checksums. Generate a manifest candidate from actual published assets with `tools/catalog.py` only after release verification.
 
 ## Architecture
 - `src/engine.rs`: metadata models, file inspection, copy-only mutation and comparison.
 - `src/tools.rs`: bounded local subprocess execution.
 - `src/export.rs`: report formats and spreadsheet-formula safety.
 - `src/main.rs`: egui desktop workspace and background job coordination.
+- `src/preview.rs`: bounded local JPEG/PNG thumbnail decoding.
+- `src/naming.rs`: sanitized metadata filenames and verified copy publication.
+- `src/icon.rs` and `build.rs`: application brand icon and Windows resource embedding.
 - `tests/engine.rs`: synthetic fixture tests and real ExifTool roundtrip.
 
 ## Privacy, security and contributing
