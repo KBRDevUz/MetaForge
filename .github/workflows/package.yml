@@ -23,14 +23,16 @@ jobs:
           targets: ${{ matrix.target }}
       - name: Format gate
         run: cargo fmt --all -- --check
+      - name: Verify committed lockfile
+        run: cargo metadata --locked --format-version 1 --no-deps
       - name: Test
-        run: cargo test --target ${{ matrix.target }} --all-targets
+        run: cargo test --locked --target ${{ matrix.target }} --all-targets
       - name: Build
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --locked --release --target ${{ matrix.target }}
       - name: Package executable and license
         shell: pwsh
         run: |
-          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
           $name = "metaforge-$version-${{ matrix.arch }}"
           New-Item -ItemType Directory -Path "dist/staging" -Force | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/metaforge.exe" "dist/staging/metaforge.exe"
