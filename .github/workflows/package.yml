@@ -1,10 +1,48 @@
 name: Package Windows release candidates
 on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      create_draft:
+        description: Create a GitHub draft release after successful packaging
+        required: true
+        type: boolean
+        default: false
 permissions:
   contents: read
+  actions: read
+concurrency:
+  group: package-${{ github.event.workflow_run.head_sha || github.sha }}
+  cancel-in-progress: true
 jobs:
+  gate:
+    if: >-
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - name: Require successful CI for exact main commit
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          test "$head" = "$SOURCE_SHA"
+          success=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SOURCE_SHA&status=completed" --jq '[.workflow_runs[] | select(.conclusion=="success" and .head_branch=="main")] | length')
+          test "$success" -ge 1
+          echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
   package:
+    needs: gate
     strategy:
       fail-fast: false
       matrix:
@@ -18,32 +56,59 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
-      - name: Format gate
-        run: cargo fmt --all -- --check
-      - name: Verify committed lockfile
-        run: cargo metadata --locked --format-version 1 --no-deps
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+      - name: Install pinned toolchain
+        run: rustup show
+      - run: rustup target add ${{ matrix.target }}
+      - name: Format and lock gates
+        run: |
+          cargo fmt --all -- --check
+          cargo metadata --locked --format-version 1 > $null
+        shell: pwsh
       - name: Test
         run: cargo test --locked --target ${{ matrix.target }} --all-targets
       - name: Build
         run: cargo build --locked --release --target ${{ matrix.target }}
-      - name: Package executable and license
+      - name: Package executable and documentation
         shell: pwsh
         run: |
           $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
-          $name = "metaforge-$version-${{ matrix.arch }}"
-          New-Item -ItemType Directory -Path "dist/staging" -Force | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/metaforge.exe" "dist/staging/metaforge.exe"
-          Copy-Item "LICENSE" "dist/staging/LICENSE"
-          Copy-Item "README.md" "dist/staging/README.md"
-          Compress-Archive -Path "dist/staging/*" -DestinationPath "dist/$name.zip"
-          $hash = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
-          "$hash  $name.zip" | Set-Content "dist/$name.zip.sha256" -Encoding ascii
-          Remove-Item "dist/staging" -Recurse -Force
+          python tools/package.py --exe "target/${{ matrix.target }}/release/metaforge.exe" --arch "${{ matrix.arch }}" --version "$version" --output dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "${{ needs.gate.outputs.sha }}" | Set-Content "dist/source-${{ matrix.arch }}.txt" -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
           name: metaforge-${{ matrix.arch }}
           path: dist/*
           if-no-files-found: error
+  draft-release:
+    if: github.event_name == 'workflow_dispatch' && inputs.create_draft
+    needs: [gate, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: metaforge-*
+          merge-multiple: true
+          path: dist
+      - name: Verify both artifacts and create draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.gate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$SOURCE_SHA"
+          test "$(tr -d '\r\n' < dist/source-x64.txt)" = "$SOURCE_SHA"
+          test "$(tr -d '\r\n' < dist/source-arm64.txt)" = "$SOURCE_SHA"
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
+          (cd dist && sha256sum -c ./*.sha256)
+          python3 tools/smoke_manifest.py --version "$version" --x64 "dist/metaforge-$version-x64.zip" --arm64 "dist/metaforge-$version-arm64.zip" > /tmp/local-catalog.json
+          gh release create "v$version" --draft --target "$SOURCE_SHA" --title "MetaForge v$version" --notes "Development candidate. Complete docs/qa-checklist.md, Windows desktop QA and RustyFiles integration tests before publication. External tools are not bundled." dist/*.zip dist/*.sha256
