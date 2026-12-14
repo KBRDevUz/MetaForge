@@ -292,31 +292,32 @@ impl App {
         self.pending = Some(Pending { paths, changes: Vec::new(), naming: true });
     }
 
-    fn load_preview(&mut self, ctx: &egui::Context) {
+    fn load_preview(&mut self, ctx: &egui::Context, media: Option<bool>) {
         let Some(path) = self.selected_report().map(|r| r.path.clone()) else { return; };
         self.image_preview = None;
         self.preview_error = None;
         self.start(ctx, 1, move |cancel, sender, ctx| {
-            let result = preview::load(&path, &cancel);
+            let result = match media { Some(video) => preview::media(&path, video, &cancel), None => preview::load(&path, &cancel) };
             let _ = sender.send(Event::Previewed(path, result));
             ctx.request_repaint();
         });
     }
 
     fn preview_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        Self::heading(ui, "Preview", "Local image thumbnail");
+        Self::heading(ui, "Preview", "Local image and media previews");
         let Some(report) = self.selected_report() else {
             ui.label("Select an inspected file.");
             return;
         };
         let is_image = matches!(report.format.as_str(), "JPEG" | "PNG");
+        let is_media = preview::media_demuxers(&report.format).is_some();
         let filename = report.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let format = report.format.clone();
         ui.strong(filename);
         ui.label(format);
         ui.separator();
-        if !is_image {
-            ui.label("Image preview is not supported for this format.");
+        if !is_image && !is_media {
+            ui.label("Preview is not supported for this format.");
             return;
         }
         if let Some((_, texture, original_size)) = &self.image_preview {
@@ -324,11 +325,24 @@ impl App {
             let scale = (ui.available_width() / size.x).min(1.0);
             ui.image((texture.id(), size * scale));
             ui.label(format!("{} × {} pixels", original_size[0], original_size[1]));
-            ui.label(RichText::new("Raw image orientation; metadata rotation may differ.").weak().small());
+            ui.label(RichText::new(if is_image { "Raw image orientation; metadata rotation may differ." } else { "Generated preview dimensions, not source dimensions." }).weak().small());
         }
         if let Some(error) = &self.preview_error { ui.label(error); }
-        if ui.button(if self.image_preview.is_some() { "Reload preview" } else { "Load preview" }).clicked() {
-            self.load_preview(ctx);
+        if is_image {
+            if ui.button(if self.image_preview.is_some() { "Reload preview" } else { "Load preview" }).clicked() { self.load_preview(ctx, None); }
+        } else {
+            ui.label("Media previews require FFmpeg; playback requires FFplay.");
+            if ui.button("Video frame / artwork").clicked() { self.load_preview(ctx, Some(true)); }
+            if ui.button("Audio waveform (10 sec)").clicked() { self.load_preview(ctx, Some(false)); }
+            if ui.button("Play local clip (30 sec)").clicked() {
+                if let Some(path) = self.selected_report().map(|r| r.path.clone()) {
+                    self.start(ctx, 1, move |cancel, sender, ctx| {
+                        let result = preview::play(&path, &cancel);
+                        let _ = sender.send(Event::Notice(match result { Ok(()) => "Playback finished.".into(), Err(e) => format!("Playback ended: {e}") }));
+                        ctx.request_repaint();
+                    });
+                }
+            }
         }
         ui.separator();
         if ui.button("Edit metadata").clicked() { self.page = Page::Editor; }
@@ -549,7 +563,7 @@ impl App {
     }
 
     fn edit_form(&mut self, ui: &mut egui::Ui, batch: bool) {
-        ui.label("Verified copies only. Images use ExifTool; FLAC and Office use native parsers.");
+        ui.label("Verified copies only. Images use ExifTool; FLAC, simple MP3 ID3 and Office use native parsers.");
         let format = self.selected_report().map(|r| r.format.clone()).unwrap_or_default();
         let supported: Vec<_> = engine::EDIT_FIELDS.iter().enumerate().filter(|(_, field)| {
             batch || engine::field_supported(&format, field)
@@ -776,7 +790,7 @@ impl eframe::App for App {
                 }
                 Page::Inspector => self.inspector(ui, ctx),
                 Page::Editor => {
-                    Self::heading(ui, "Editor", "Edit supported image, FLAC and Office properties without altering the original.");
+                    Self::heading(ui, "Editor", "Edit supported image, FLAC, MP3 and Office properties without altering the original.");
                     if self.selected_report().is_some() { self.edit_form(ui, false); }
                     else { ui.label("Inspect a file and select it in the file list."); }
                 }
@@ -841,7 +855,7 @@ impl eframe::App for App {
                     if ui.button("Clear current and saved history").clicked() { self.history.clear(); self.save_preferences(); }
                     ui.separator();
                     ui.strong("Metadata tools");
-                    for tool in ["exiftool", "ffprobe"] {
+                    for tool in ["exiftool", "ffprobe", "ffmpeg", "ffplay"] {
                         let value = tools::locate(tool).map(|p| p.display().to_string()).unwrap_or_else(|| "Not found".into());
                         ui.label(format!("{tool}: {value}"));
                     }
