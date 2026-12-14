@@ -1,5 +1,5 @@
 //! Inspection and copy-only verified metadata mutations.
-use crate::{flac, office, tools};
+use crate::{flac, mp3, office, tools};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -39,6 +39,8 @@ pub const EDIT_FIELDS: &[&str] = &[
     "FLAC:DESCRIPTION", "FLAC:COPYRIGHT", "FLAC:DATE", "FLAC:CONTACT",
     "Office:Title", "Office:Subject", "Office:Author", "Office:Keywords",
     "Office:Description", "Office:Category", "Office:LastModifiedBy",
+    "MP3:TIT2", "MP3:TPE1", "MP3:TALB", "MP3:TPE2", "MP3:TCON",
+    "MP3:TRCK", "MP3:TCOP", "MP3:TCOM", "MP3:TEXT",
 ];
 pub const PRIVACY_FIELDS: &[&str] = &[
     "GPS:GPSLatitude", "GPS:GPSLatitudeRef", "GPS:GPSLongitude", "GPS:GPSLongitudeRef",
@@ -49,12 +51,14 @@ pub const PRIVACY_FIELDS: &[&str] = &[
     "ExifIFD:LensSerialNumber", "XMP-dc:Creator", "XMP-xmp:CreatorTool",
     "FLAC:ARTIST", "FLAC:CONTACT", "FLAC:DATE",
     "Office:Author", "Office:LastModifiedBy", "Office:Created", "Office:Modified",
+    "MP3:TPE1", "MP3:TPE2", "MP3:TCOM", "MP3:TEXT",
 ];
 
 pub fn field_supported(format: &str, field: &str) -> bool {
     match format {
-        "JPEG" | "PNG" | "TIFF" => !field.starts_with("FLAC:") && !field.starts_with("Office:"),
+        "JPEG" | "PNG" | "TIFF" => (EDIT_FIELDS.contains(&field) || PRIVACY_FIELDS.contains(&field)) && !field.starts_with("FLAC:") && !field.starts_with("Office:") && !field.starts_with("MP3:"),
         "FLAC" => flac::FIELDS.contains(&field),
+        "MP3" | "MP3 (ID3)" => mp3::FIELDS.contains(&field),
         "DOCX" | "XLSX" | "PPTX" => office::FIELDS.contains(&field) || office::PRIVATE.contains(&field),
         _ => false,
     }
@@ -85,6 +89,7 @@ pub fn file_format(path: &Path) -> Result<String, String> {
     else if n >= 12 && &b[4..8] == b"ftyp" { "ISO media container" }
     else if n >= 12 && b.starts_with(b"RIFF") && &b[8..12] == b"WAVE" { "WAV" }
     else if n >= 12 && b.starts_with(b"RIFF") && &b[8..12] == b"AVI " { "AVI" }
+    else if mp3::is_untagged(path) { "MP3" }
     else { "Unknown / unrecognized signature" };
     Ok(format.into())
 }
@@ -130,6 +135,11 @@ pub fn inspect(path: &Path, cancel: &AtomicBool) -> Result<Report, String> {
             Ok(native) => fields.extend(native),
             Err(e) => warnings.push(format!("Native FLAC inspection: {e}")),
         }
+    } else if matches!(format.as_str(), "MP3" | "MP3 (ID3)") {
+        match mp3::inspect(&path) {
+            Ok(native) => fields.extend(native),
+            Err(e) => warnings.push(format!("Native MP3 inspection: {e}")),
+        }
     } else if format == "ZIP container" {
         if let Some(ext) = office::extension(&path) {
             match office::inspect(&path, &ext, cancel) {
@@ -153,7 +163,7 @@ pub fn inspect(path: &Path, cancel: &AtomicBool) -> Result<Report, String> {
         },
         None => warnings.push("ExifTool is unavailable; external embedded-metadata inspection was skipped. Native FLAC/Office fields may still be available.".into()),
     }
-    if matches!(format.as_str(), "FLAC" | "MP3 (ID3)" | "Ogg" | "Matroska/WebM" | "ISO media container" | "WAV" | "AVI") {
+    if matches!(format.as_str(), "FLAC" | "MP3" | "MP3 (ID3)" | "Ogg" | "Matroska/WebM" | "ISO media container" | "WAV" | "AVI") {
         match tools::locate("ffprobe") {
             Some(exe) => match read_streams(&path, &exe, cancel) {
                 Ok(data) => { fields.insert("Media:StreamsAndFormat".into(), data); }
@@ -209,11 +219,11 @@ pub fn edit_copy(input: &Path, output: &Path, changes: &[Change], cancel: &Atomi
     let input = source(input)?;
     let format = file_format(&input)?;
     let office_ext = if format == "ZIP container" { office::extension(&input) } else { None };
-    if format == "FLAC" || office_ext.is_some() {
+    if matches!(format.as_str(), "FLAC" | "MP3" | "MP3 (ID3)") || office_ext.is_some() {
         return edit_native_copy(&input, output, &format, office_ext.as_deref(), changes, cancel);
     }
     if !matches!(format.as_str(), "JPEG" | "PNG" | "TIFF") {
-        return Err("Editing supports JPEG, PNG, TIFF, FLAC and verified DOCX/XLSX/PPTX packages. PDF and other formats are read-only.".into());
+        return Err("Editing supports JPEG, PNG, TIFF, FLAC, simple MP3 ID3v2.3/v2.4 and verified DOCX/XLSX/PPTX packages. PDF and other formats are read-only.".into());
     }
     if changes.iter().any(|change| !field_supported(&format, &change.field)) {
         return Err("The selected field is not writable for this image format.".into());
@@ -316,6 +326,7 @@ fn edit_native_copy(input: &Path, output: &Path, format: &str, office_ext: Optio
     let stage_path: &Path = stage.as_ref();
     let mut fields = match office_ext {
         Some(ext) => office::edit(input, stage_path, ext, changes, cancel)?,
+        None if matches!(format, "MP3" | "MP3 (ID3)") => mp3::edit(input, stage_path, changes, cancel)?,
         None => flac::edit(input, stage_path, changes, cancel)?,
     };
     let after = fs::metadata(input).map_err(|e| e.to_string())?;
@@ -327,7 +338,7 @@ fn edit_native_copy(input: &Path, output: &Path, format: &str, office_ext: Optio
     stage.persist_noclobber(&output).map_err(|e| e.to_string())?;
     fields.insert("FileSystem:SizeBytes".into(), json!(size));
     Ok(Report {
-        path: output, format: report_format, fields,
+        path: output, format: if report_format == "MP3" { "MP3 (ID3)".into() } else { report_format }, fields,
         warnings: vec!["Requested fields and unchanged native payload verified. Other metadata may remain. Reinspect to refresh external tool fields.".into()],
     })
 }
