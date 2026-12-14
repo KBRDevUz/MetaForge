@@ -137,3 +137,43 @@ fn wav_stream_metadata_from_ffprobe() {
     assert_eq!(media.pointer("/streams/0/codec_name"), Some(&json!("pcm_s16le")));
     assert_eq!(media.pointer("/streams/0/sample_rate"), Some(&json!("8000")));
 }
+
+#[test]
+fn bounded_preview_of_png_fixture() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("image.png");
+    fs::write(&path, PNG).unwrap();
+    let cancel = AtomicBool::new(false);
+    let preview = metaforge::preview::load(&path, &cancel).unwrap();
+    assert_eq!(preview.original_size, [2, 2]);
+    assert_eq!([preview.width, preview.height], [2, 2]);
+    assert_eq!(preview.rgba.len(), 16);
+    assert!(metaforge::preview::load(&path, &AtomicBool::new(true)).is_err());
+    fs::write(&path, b"broken png").unwrap();
+    assert!(metaforge::preview::load(&path, &cancel).is_err());
+}
+
+#[test]
+fn metadata_naming_sanitizes_paths_and_verifies_copies() {
+    use metaforge::naming;
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("image.png");
+    fs::write(&source, PNG).unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut report = engine::inspect(&source, &cancel).unwrap();
+    report.fields.insert("XMP-dc:Title".into(), json!("../CON: a/b\\c"));
+    let target = naming::destination(&report, "XMP-dc:Title").unwrap();
+    assert_eq!(target.parent(), source.parent());
+    let name = target.file_name().unwrap().to_str().unwrap();
+    assert!(name.starts_with("mf-"));
+    assert!(!name.contains(['/', '\\', ':']));
+    naming::copy(&source, &target, &cancel).unwrap();
+    assert_eq!(fs::read(&target).unwrap(), PNG);
+    assert_eq!(fs::read(&source).unwrap(), PNG);
+    assert!(naming::copy(&source, &target, &cancel).is_err());
+    assert!(naming::destination(&report, "XMP-dc:Title").is_err());
+    report.fields.insert("XMP-dc:Title".into(), json!("new title"));
+    let next = naming::destination(&report, "XMP-dc:Title").unwrap();
+    assert!(naming::copy(&source, &next, &AtomicBool::new(true)).is_err());
+    assert!(!next.exists());
+}
