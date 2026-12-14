@@ -1,27 +1,64 @@
 #!/usr/bin/env python3
-"""Generate a RustyFiles manifest candidate from actual local release ZIPs.
-Pass the exact published asset URLs. Never publishes or edits upstream.
-"""
+"""Generate a RustyFiles catalog candidate from real, architecture-checked release ZIPs."""
 import argparse
 import hashlib
 import json
-from pathlib import Path
-import zipfile
+from pathlib import Path, PurePosixPath
+import re
+import struct
 from urllib.parse import urlparse
+import zipfile
 
-def describe(archive: Path, url: str) -> dict:
+MACHINES = {"x64": 0x8664, "arm64": 0xAA64}
+
+def check_pe(stream, arch):
+    dos = stream.read(64)
+    if len(dos) != 64 or dos[:2] != b"MZ":
+        raise ValueError("Not a Windows executable")
+    offset = struct.unpack_from("<I", dos, 60)[0]
+    if offset < 64 or offset > 1024 * 1024:
+        raise ValueError("Invalid PE header offset")
+    stream.seek(offset)
+    header = stream.read(26)
+    if len(header) != 26 or header[:4] != b"PE\0\0":
+        raise ValueError("Missing PE signature")
+    machine = struct.unpack_from("<H", header, 4)[0]
+    if machine != MACHINES[arch]:
+        raise ValueError(f"PE architecture mismatch: expected {arch}, found 0x{machine:04x}")
+    optional_size = struct.unpack_from("<H", header, 20)[0]
+    if optional_size < 2 or struct.unpack_from("<H", header, 24)[0] != 0x20B:
+        raise ValueError("Expected a 64-bit PE32+ executable")
+
+def describe(archive: Path, url: str, version: str, arch: str) -> dict:
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?", version):
+        raise ValueError("Invalid release version")
+    expected_name = f"metaforge-{version}-{arch}.zip"
+    expected_path = f"/KBRDevUz/MetaForge/releases/download/v{version}/{expected_name}"
     parsed = urlparse(url)
-    if parsed.scheme != "https" or parsed.netloc != "github.com":
-        raise ValueError("Expected an HTTPS GitHub release URL")
-    expected = f"/KBRDevUz/MetaForge/releases/download/"
-    if not parsed.path.startswith(expected) or parsed.path.rsplit("/", 1)[-1] != archive.name:
-        raise ValueError("Asset URL must match the MetaForge archive name")
+    if (archive.name != expected_name or parsed.scheme != "https"
+            or parsed.netloc != "github.com" or parsed.path != expected_path
+            or parsed.params or parsed.query or parsed.fragment):
+        raise ValueError("Archive name and URL must match the exact release version and architecture")
     with zipfile.ZipFile(archive) as z:
-        if "metaforge.exe" not in z.namelist():
-            raise ValueError("metaforge.exe is missing from archive root")
-        with z.open("metaforge.exe") as executable:
-            if executable.read(2) != b"MZ":
-                raise ValueError("Executable does not have a Windows PE signature")
+        seen = set()
+        for member in z.infolist():
+            name = member.filename
+            path = PurePosixPath(name)
+            parts = name.rstrip("/").split("/")
+            if (path.is_absolute() or "\\" in name or ":" in name
+                    or any(part in ("", ".", "..") for part in parts)
+                    or name.rstrip("/").casefold() in seen):
+                raise ValueError(f"Unsafe or conflicting archive entry: {name}")
+            seen.add(name.rstrip("/").casefold())
+            if (member.external_attr >> 16) & 0o170000 == 0o120000:
+                raise ValueError("Symbolic links are not allowed in release archives")
+        info = z.getinfo("metaforge.exe")
+        if info.is_dir():
+            raise ValueError("Expected metaforge.exe at the ZIP root")
+        with z.open(info) as executable:
+            check_pe(executable, arch)
+        if z.testzip() is not None:
+            raise ValueError("ZIP CRC verification failed")
     with archive.open("rb") as stream:
         checksum = hashlib.file_digest(stream, "sha256").hexdigest()
     return {"url": url, "sha256": checksum, "size": archive.stat().st_size}
@@ -35,8 +72,8 @@ def main():
     parser.add_argument("--arm64-url", required=True)
     args = parser.parse_args()
     files = {
-        "x64": describe(args.x64, args.x64_url),
-        "arm64": describe(args.arm64, args.arm64_url),
+        "x64": describe(args.x64, args.x64_url, args.version, "x64"),
+        "arm64": describe(args.arm64, args.arm64_url, args.version, "arm64"),
     }
     entry = {
         "id": "metaforge", "name": "MetaForge", "version": args.version,
