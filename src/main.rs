@@ -6,7 +6,7 @@ use eframe::egui::{self, Color32, RichText};
 use metaforge::{
     engine::{self, Change, Report},
     export::{self, Format},
-    naming, preview, tools,
+    naming, preferences, preview, tools,
 };
 use std::{
     collections::BTreeSet,
@@ -20,7 +20,7 @@ use std::{
 
 fn main() -> eframe::Result {
     let mut paths = Vec::new();
-    let mut theme = "light".to_owned();
+    let mut theme = String::new();
     let mut lang = "en".to_owned();
     let mut args = std::env::args_os().skip(1);
     let mut positional = false;
@@ -115,17 +115,28 @@ struct App {
     name_field: usize,
     image_preview: Option<(PathBuf, egui::TextureHandle, [u32; 2])>,
     preview_error: Option<String>,
+    prefs: preferences::Preferences,
+    prefs_dirty: bool,
 }
 
 impl App {
     fn new(theme: String, lang: String) -> Self {
+        let result = preferences::path().ok_or("No local configuration directory".to_owned())
+            .and_then(|path| preferences::load(&path));
+        let (prefs, status) = match result {
+            Ok(prefs) => (prefs, "Ready. Open files to inspect metadata locally.".to_owned()),
+            Err(error) => (preferences::Preferences::default(), format!("Settings not loaded: {error}")),
+        };
+        let theme = if matches!(theme.as_str(), "light" | "dark" | "black" | "system") { theme } else { prefs.theme.clone() };
+        let history = if prefs.remember_history { prefs.history.clone() } else { Vec::new() };
         Self {
             page: Page::Overview, entries: Vec::new(), selected: None, theme, lang,
             filter: String::new(), draft_field: 0, draft_value: String::new(),
             remove_field: false, privacy: BTreeSet::new(), compare_a: 0, compare_b: 1,
-            only_different: true, export_format: Format::Json, history: Vec::new(),
-            status: "Ready. Open files to inspect metadata locally.".into(), job: None, pending: None,
+            only_different: true, export_format: Format::Json, history,
+            status, job: None, pending: None,
             name_field: 0, image_preview: None, preview_error: None,
+            prefs, prefs_dirty: false,
         }
     }
 
@@ -148,6 +159,19 @@ impl App {
         self.status = text.clone();
         self.history.push(text);
         if self.history.len() > 1000 { self.history.remove(0); }
+        if self.prefs.remember_history { self.prefs_dirty = true; }
+    }
+
+    fn save_preferences(&mut self) {
+        self.prefs.history = if self.prefs.remember_history {
+            self.history.iter().rev().take(200).cloned().collect::<Vec<_>>().into_iter().rev().collect()
+        } else { Vec::new() };
+        self.prefs_dirty = false;
+        let result = preferences::path().ok_or("No local configuration directory".to_owned())
+            .and_then(|path| preferences::save(&path, &self.prefs));
+        if let Err(error) = result {
+            self.status = format!("Settings/history could not be saved or cleared: {error}. Previous disk data may remain.");
+        }
     }
 
     fn selected_report(&self) -> Option<&Report> {
@@ -525,10 +549,22 @@ impl App {
     }
 
     fn edit_form(&mut self, ui: &mut egui::Ui, batch: bool) {
-        ui.label("Verified copy only • JPEG, PNG and TIFF • ExifTool required");
+        ui.label("Verified copies only. Images use ExifTool; FLAC and Office use native parsers.");
+        let format = self.selected_report().map(|r| r.format.clone()).unwrap_or_default();
+        let supported: Vec<_> = engine::EDIT_FIELDS.iter().enumerate().filter(|(_, field)| {
+            batch || engine::field_supported(&format, field)
+        }).collect();
+        if supported.is_empty() {
+            ui.label("No writable fields for this file format.");
+            return;
+        }
+        if !supported.iter().any(|(index, _)| *index == self.draft_field) {
+            self.draft_field = supported[0].0;
+            self.draft_value.clear();
+        }
         let field = engine::EDIT_FIELDS[self.draft_field];
         egui::ComboBox::from_id_salt("edit-field").selected_text(field).show_ui(ui, |ui| {
-            for (index, name) in engine::EDIT_FIELDS.iter().enumerate() {
+            for (index, name) in supported {
                 if ui.selectable_value(&mut self.draft_field, index, *name).changed() {
                     self.draft_value.clear();
                 }
@@ -740,7 +776,7 @@ impl eframe::App for App {
                 }
                 Page::Inspector => self.inspector(ui, ctx),
                 Page::Editor => {
-                    Self::heading(ui, "Editor", "Change supported XMP text fields without altering the original.");
+                    Self::heading(ui, "Editor", "Edit supported image, FLAC and Office properties without altering the original.");
                     if self.selected_report().is_some() { self.edit_form(ui, false); }
                     else { ui.label("Inspect a file and select it in the file list."); }
                 }
@@ -779,8 +815,8 @@ impl eframe::App for App {
                 Page::Privacy => self.privacy(ui, ctx),
                 Page::Compare => self.compare(ui, ctx),
                 Page::History => {
-                    Self::heading(ui, "History", "Current session only; no operation history is persisted.");
-                    if ui.button("Clear history").clicked() { self.history.clear(); }
+                    Self::heading(ui, "History", if self.prefs.remember_history { "Local persistence enabled; up to 200 recent messages are stored." } else { "Current session only; persistent history is disabled." });
+                    if ui.button("Clear history").clicked() { self.history.clear(); self.save_preferences(); }
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         for event in self.history.iter().rev() { ui.label(event); ui.separator(); }
                     });
@@ -789,9 +825,20 @@ impl eframe::App for App {
                     Self::heading(ui, "Settings", "Appearance, local tools, and application information.");
                     ui.horizontal(|ui| {
                         for theme in ["light", "dark", "black", "system"] {
-                            if ui.selectable_value(&mut self.theme, theme.to_owned(), theme).changed() { self.apply_theme(ctx); }
+                            if ui.selectable_value(&mut self.theme, theme.to_owned(), theme).clicked() {
+                                self.prefs.theme = self.theme.clone();
+                                self.apply_theme(ctx);
+                                self.save_preferences();
+                            }
                         }
                     });
+                    ui.separator();
+                    ui.strong("Privacy and local history");
+                    if ui.checkbox(&mut self.prefs.remember_history, "Remember operation messages locally (may include filenames and errors)").changed() {
+                        self.save_preferences();
+                    }
+                    ui.label("Off by default. Disabling this option clears the saved history, but not the current session.");
+                    if ui.button("Clear current and saved history").clicked() { self.history.clear(); self.save_preferences(); }
                     ui.separator();
                     ui.strong("Metadata tools");
                     for tool in ["exiftool", "ffprobe"] {
@@ -809,6 +856,7 @@ impl eframe::App for App {
             });
         });
         self.confirmation(ctx);
+        if self.job.is_none() && self.prefs_dirty { self.save_preferences(); }
         if self.job.is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(100)); }
     }
 }
