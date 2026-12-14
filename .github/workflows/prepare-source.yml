@@ -1,0 +1,48 @@
+name: Prepare source
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/prepare-source.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: prepare-source-main
+  cancel-in-progress: false
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Confirm checkout is still the requested main commit
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+      - name: Format sources and generate or validate lockfile
+        run: |
+          cargo fmt --all
+          if ! test -f Cargo.lock; then
+            cargo generate-lockfile
+          elif ! cargo metadata --locked --format-version 1 > /dev/null; then
+            cargo generate-lockfile
+          fi
+          cargo metadata --locked --format-version 1 > /dev/null
+          cargo fmt --all -- --check
+      - name: Commit generated changes without overwriting newer work
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git add Cargo.lock
+          git add -u -- src tests build.rs
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m "chore: format Rust sources and lock dependencies"
+            git push origin HEAD:refs/heads/main
+          fi
+          test "$(git rev-parse HEAD)" = "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          gh workflow run ci.yml --ref main
