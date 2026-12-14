@@ -390,11 +390,13 @@ impl App {
         });
     }
 
-    fn export_comparison(&mut self, differences: Vec<engine::Difference>, ctx: &egui::Context) {
-        let Some(path) = rfd::FileDialog::new().set_file_name("comparison.json")
-            .add_filter("JSON", &["json"]).save_file() else { return; };
+    fn export_comparison(&mut self, before: PathBuf, after: PathBuf, differences: Vec<engine::Difference>, ctx: &egui::Context) {
+        let format = self.export_format;
+        let ext = format.extension();
+        let Some(path) = rfd::FileDialog::new().set_file_name(format!("comparison.{ext}"))
+            .add_filter("Report", &[ext]).save_file() else { return; };
         self.start(ctx, 1, move |cancel, sender, ctx| {
-            let result = export::comparison_json(&differences).and_then(|bytes| {
+            let result = export::encode_comparison(&before, &after, &differences, format).and_then(|bytes| {
                 if cancel.load(Ordering::Relaxed) { return Err("Cancelled".into()); }
                 engine::write_new(&path, &bytes)
             });
@@ -631,12 +633,14 @@ impl App {
             let changes = self.privacy.iter().map(|field| Change { field: field.clone(), value: None }).collect();
             self.prepare(changes, true);
         }
-        if ui.button("Export privacy scan (JSON)").clicked() {
-            if let Some(path) = rfd::FileDialog::new().set_file_name("privacy-scan.json").save_file() {
-                let report_path = self.selected_report().map(|r| r.path.clone());
+        self.export_selector(ui);
+        if ui.button("Export privacy scan").clicked() {
+            let format = self.export_format;
+            let ext = format.extension();
+            if let Some(path) = rfd::FileDialog::new().set_file_name(format!("privacy-scan.{ext}")).add_filter("Report", &[ext]).save_file() {
+                let Some(report) = self.selected_report().cloned() else { return; };
                 self.start(ctx, 1, move |cancel, sender, ctx| {
-                    let data = serde_json::json!({"file": report_path, "observed_sensitive_fields": candidates, "complete_anonymization": false});
-                    let result = export::privacy_json(&data).and_then(|bytes| {
+                    let result = export::encode_privacy(&report, format).and_then(|bytes| {
                         if cancel.load(Ordering::Relaxed) { return Err("Cancelled".into()); }
                         engine::write_new(&path, &bytes)
                     });
@@ -665,8 +669,11 @@ impl App {
         let a = self.entries[self.compare_a].report.as_ref().expect("inspected");
         let b = self.entries[self.compare_b].report.as_ref().expect("inspected");
         let differences = engine::compare(a, b);
-        ui.checkbox(&mut self.only_different, "Only changed, added and removed fields");
-        if ui.button("Export comparison (JSON)").clicked() { self.export_comparison(differences.clone(), ctx); }
+        let before = a.path.clone();
+        let after = b.path.clone();
+        ui.checkbox(&mut self.only_different, "Only changed, newly observed and no longer observed fields");
+        self.export_selector(ui);
+        if ui.button("Export comparison").clicked() { self.export_comparison(before, after, differences.clone(), ctx); }
         egui::ScrollArea::both().show(ui, |ui| {
             egui::Grid::new("comparison").striped(true).num_columns(3).show(ui, |ui| {
                 ui.strong("Field"); ui.strong("Before"); ui.strong("After"); ui.end_row();
