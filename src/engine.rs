@@ -1,5 +1,5 @@
 //! Inspection and copy-only verified metadata mutations.
-use crate::tools;
+use crate::{flac, office, tools};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -35,6 +35,10 @@ pub struct Difference {
 pub const EDIT_FIELDS: &[&str] = &[
     "XMP-dc:Title", "XMP-dc:Description", "XMP-dc:Rights",
     "XMP-photoshop:Credit",
+    "FLAC:TITLE", "FLAC:ARTIST", "FLAC:ALBUM", "FLAC:GENRE", "FLAC:TRACKNUMBER",
+    "FLAC:DESCRIPTION", "FLAC:COPYRIGHT", "FLAC:DATE", "FLAC:CONTACT",
+    "Office:Title", "Office:Subject", "Office:Author", "Office:Keywords",
+    "Office:Description", "Office:Category", "Office:LastModifiedBy",
 ];
 pub const PRIVACY_FIELDS: &[&str] = &[
     "GPS:GPSLatitude", "GPS:GPSLatitudeRef", "GPS:GPSLongitude", "GPS:GPSLongitudeRef",
@@ -43,7 +47,18 @@ pub const PRIVACY_FIELDS: &[&str] = &[
     "IFD0:Artist", "IFD0:Make", "IFD0:Model", "IFD0:Software",
     "ExifIFD:DateTimeOriginal", "ExifIFD:CreateDate", "ExifIFD:SerialNumber",
     "ExifIFD:LensSerialNumber", "XMP-dc:Creator", "XMP-xmp:CreatorTool",
+    "FLAC:ARTIST", "FLAC:CONTACT", "FLAC:DATE",
+    "Office:Author", "Office:LastModifiedBy", "Office:Created", "Office:Modified",
 ];
+
+pub fn field_supported(format: &str, field: &str) -> bool {
+    match format {
+        "JPEG" | "PNG" | "TIFF" => !field.starts_with("FLAC:") && !field.starts_with("Office:"),
+        "FLAC" => flac::FIELDS.contains(&field),
+        "DOCX" | "XLSX" | "PPTX" => office::FIELDS.contains(&field) || office::PRIVATE.contains(&field),
+        _ => false,
+    }
+}
 
 pub fn source(path: &Path) -> Result<PathBuf, String> {
     let info = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
@@ -97,7 +112,7 @@ fn read_streams(path: &Path, executable: &Path, cancel: &AtomicBool) -> Result<V
 
 pub fn inspect(path: &Path, cancel: &AtomicBool) -> Result<Report, String> {
     let path = source(path)?;
-    let format = file_format(&path)?;
+    let mut format = file_format(&path)?;
     let meta = fs::metadata(&path).map_err(|e| e.to_string())?;
     let mut fields = BTreeMap::from([
         ("FileSystem:SizeBytes".into(), json!(meta.len())),
@@ -110,6 +125,22 @@ pub fn inspect(path: &Path, cancel: &AtomicBool) -> Result<Report, String> {
         }
     }
     let mut warnings = Vec::new();
+    if format == "FLAC" {
+        match flac::inspect(&path, cancel) {
+            Ok(native) => fields.extend(native),
+            Err(e) => warnings.push(format!("Native FLAC inspection: {e}")),
+        }
+    } else if format == "ZIP container" {
+        if let Some(ext) = office::extension(&path) {
+            match office::inspect(&path, &ext, cancel) {
+                Ok(native) => {
+                    format = ext.to_ascii_uppercase();
+                    fields.extend(native);
+                }
+                Err(e) => warnings.push(format!("Native Office inspection: {e}")),
+            }
+        }
+    }
     match tools::locate("exiftool") {
         Some(exe) => match read_exif(&path, &exe, cancel) {
             Ok(extra) => {
@@ -120,7 +151,7 @@ pub fn inspect(path: &Path, cancel: &AtomicBool) -> Result<Report, String> {
             }
             Err(e) => warnings.push(e),
         },
-        None => warnings.push("ExifTool is unavailable; embedded metadata has not been inspected.".into()),
+        None => warnings.push("ExifTool is unavailable; external embedded-metadata inspection was skipped. Native FLAC/Office fields may still be available.".into()),
     }
     if matches!(format.as_str(), "FLAC" | "MP3 (ID3)" | "Ogg" | "Matroska/WebM" | "ISO media container" | "WAV" | "AVI") {
         match tools::locate("ffprobe") {
@@ -144,7 +175,7 @@ pub fn compare(before: &Report, after: &Report) -> Vec<Difference> {
 }
 
 pub fn privacy_candidates(report: &Report) -> Vec<String> {
-    PRIVACY_FIELDS.iter().filter(|f| report.fields.contains_key(**f)).map(|f| (*f).to_owned()).collect()
+    PRIVACY_FIELDS.iter().filter(|f| report.fields.contains_key(**f) && field_supported(&report.format, f)).map(|f| (*f).to_owned()).collect()
 }
 
 pub fn validate(changes: &[Change]) -> Result<(), String> {
@@ -177,8 +208,15 @@ pub fn edit_copy(input: &Path, output: &Path, changes: &[Change], cancel: &Atomi
     validate(changes)?;
     let input = source(input)?;
     let format = file_format(&input)?;
+    let office_ext = if format == "ZIP container" { office::extension(&input) } else { None };
+    if format == "FLAC" || office_ext.is_some() {
+        return edit_native_copy(&input, output, &format, office_ext.as_deref(), changes, cancel);
+    }
     if !matches!(format.as_str(), "JPEG" | "PNG" | "TIFF") {
-        return Err("Copy editing is initially restricted to JPEG, PNG and TIFF; PDF privacy removal is not safe via ExifTool.".into());
+        return Err("Editing supports JPEG, PNG, TIFF, FLAC and verified DOCX/XLSX/PPTX packages. PDF and other formats are read-only.".into());
+    }
+    if changes.iter().any(|change| !field_supported(&format, &change.field)) {
+        return Err("The selected field is not writable for this image format.".into());
     }
     if output.extension().and_then(|s| s.to_str()).map(str::to_ascii_lowercase)
         != input.extension().and_then(|s| s.to_str()).map(str::to_ascii_lowercase) {
@@ -256,6 +294,42 @@ pub fn edit_copy(input: &Path, output: &Path, changes: &[Change], cancel: &Atomi
     }
     report.warnings.push("Selected tags verified. Other metadata and hidden information may remain; this is not an anonymization guarantee.".into());
     Ok(report)
+}
+
+/// Publish native edits only after format-specific verification succeeds.
+fn edit_native_copy(input: &Path, output: &Path, format: &str, office_ext: Option<&str>, changes: &[Change], cancel: &AtomicBool) -> Result<Report, String> {
+    if cancel.load(Ordering::Relaxed) { return Err("Cancelled".into()); }
+    let report_format = office_ext.map(str::to_ascii_uppercase).unwrap_or_else(|| format.to_owned());
+    if changes.iter().any(|change| !field_supported(&report_format, &change.field)) {
+        return Err(format!("Unsupported field for {report_format}"));
+    }
+    let ext = |path: &Path| path.extension().and_then(|s| s.to_str()).map(str::to_ascii_lowercase);
+    if ext(output) != ext(input) { return Err("The output must retain the original extension".into()); }
+    let parent = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let parent = fs::canonicalize(parent).map_err(|e| e.to_string())?;
+    let output = parent.join(output.file_name().ok_or("Invalid output filename")?);
+    if fs::symlink_metadata(&output).is_ok() { return Err("Output already exists; nothing overwritten".into()); }
+    let before = fs::metadata(input).map_err(|e| e.to_string())?;
+    let suffix = ext(input).map(|e| format!(".{e}")).unwrap_or_default();
+    let stage = tempfile::Builder::new().prefix(".metaforge-").suffix(&suffix)
+        .tempfile_in(&parent).map_err(|e| e.to_string())?.into_temp_path();
+    let stage_path: &Path = stage.as_ref();
+    let mut fields = match office_ext {
+        Some(ext) => office::edit(input, stage_path, ext, changes, cancel)?,
+        None => flac::edit(input, stage_path, changes, cancel)?,
+    };
+    let after = fs::metadata(input).map_err(|e| e.to_string())?;
+    if before.len() != after.len() || before.modified().ok() != after.modified().ok() {
+        return Err("Source changed during the operation; copy discarded.".into());
+    }
+    if cancel.load(Ordering::Relaxed) { return Err("Cancelled".into()); }
+    let size = fs::metadata(stage_path).map_err(|e| e.to_string())?.len();
+    stage.persist_noclobber(&output).map_err(|e| e.to_string())?;
+    fields.insert("FileSystem:SizeBytes".into(), json!(size));
+    Ok(Report {
+        path: output, format: report_format, fields,
+        warnings: vec!["Requested fields and unchanged native payload verified. Other metadata may remain. Reinspect to refresh external tool fields.".into()],
+    })
 }
 
 pub fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
