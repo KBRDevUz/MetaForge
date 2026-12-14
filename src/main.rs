@@ -88,6 +88,7 @@ struct Job {
     total: usize,
     complete: usize,
 }
+#[derive(Clone)]
 struct Pending {
     paths: Vec<(PathBuf, PathBuf)>,
     changes: Vec<Change>,
@@ -113,6 +114,8 @@ struct App {
     status: String,
     job: Option<Job>,
     pending: Option<Pending>,
+    retry_plan: Option<Pending>,
+    batch_filter: String,
     name_field: usize,
     image_preview: Option<(PathBuf, egui::TextureHandle, [u32; 2])>,
     preview_error: Option<String>,
@@ -135,7 +138,7 @@ impl App {
             filter: String::new(), draft_field: 0, draft_value: String::new(),
             remove_field: false, privacy: BTreeSet::new(), compare_a: 0, compare_b: 1,
             only_different: true, export_format: Format::Json, history,
-            status, job: None, pending: None,
+            status, job: None, pending: None, retry_plan: None, batch_filter: String::new(),
             name_field: 0, image_preview: None, preview_error: None,
             prefs, prefs_dirty: false,
         }
@@ -251,11 +254,18 @@ impl App {
         }
     }
 
+    fn batch_matches(&self, entry: &Entry) -> bool {
+        let query = self.batch_filter.trim().to_lowercase();
+        query.is_empty() || entry.path.to_string_lossy().to_lowercase().contains(&query)
+            || entry.report.as_ref().is_some_and(|report| report.format.to_lowercase().contains(&query))
+    }
+
     fn prepare(&mut self, changes: Vec<Change>, batch: bool) {
         if let Err(e) = engine::validate(&changes) { self.message(e); return; }
         let mut paths = Vec::new();
         for (i, entry) in self.entries.iter().enumerate() {
             if !batch && self.selected != Some(i) { continue; }
+            if batch && self.page == Page::Batch && !self.batch_matches(entry) { continue; }
             if let Some(report) = &entry.report {
                 match engine::copy_destination(&report.path) {
                     Ok(output) => paths.push((report.path.clone(), output)),
@@ -273,6 +283,7 @@ impl App {
         let mut used = BTreeSet::new();
         let mut notices = Vec::new();
         for entry in &self.entries {
+            if !self.batch_matches(entry) { continue; }
             if let Some(report) = &entry.report {
                 match naming::destination(report, field) {
                     Ok(destination) => {
@@ -356,6 +367,7 @@ impl App {
         let Some(pending) = self.pending.take() else { return; };
         if self.job.is_some() { return; }
         self.status = "Writing and verifying new copies...".into();
+        self.retry_plan = Some(pending.clone());
         self.start(ctx, pending.paths.len(), move |cancel, paused, sender, ctx| {
             for (input, output) in pending.paths {
                 if !await_next_file(&cancel, &paused) { break; }
@@ -372,7 +384,7 @@ impl App {
 
     fn export_reports(&mut self, all: bool, ctx: &egui::Context) {
         let reports: Vec<_> = if all {
-            self.entries.iter().filter_map(|e| e.report.clone()).collect()
+            self.entries.iter().filter(|e| self.page != Page::Batch || self.batch_matches(e)).filter_map(|e| e.report.clone()).collect()
         } else { self.selected_report().cloned().into_iter().collect() };
         if reports.is_empty() { self.message("No inspected files to export."); return; }
         let format = self.export_format;
@@ -449,6 +461,7 @@ impl App {
                 Event::Copied(path, result) => {
                     match result {
                         Ok(report) => {
+                            if let Some(plan) = &mut self.retry_plan { plan.paths.retain(|(src, _)| *src != path); }
                             let name = report.path.display().to_string();
                             self.entries.push(Entry { path: report.path.clone(), report: Some(report), error: None });
                             self.message(format!("Verified new copy: {name}"));
@@ -459,6 +472,7 @@ impl App {
                 Event::NamedCopy(input, result) => {
                     match result {
                         Ok(path) => {
+                            if let Some(plan) = &mut self.retry_plan { plan.paths.retain(|(src, _)| *src != input); }
                             if !self.entries.iter().any(|e| e.path == path) {
                                 self.entries.push(Entry { path: path.clone(), report: None, error: None });
                             }
@@ -753,7 +767,7 @@ impl eframe::App for App {
                 ui.separator();
                 if ui.add_enabled(!busy, egui::Button::new("Open files…")).clicked() { self.open(ctx); }
                 if ui.add_enabled(!busy, egui::Button::new("Clear workspace")).clicked() {
-                    self.entries.clear(); self.selected = None; self.privacy.clear(); self.image_preview = None; self.preview_error = None; self.message("Workspace cleared.");
+                    self.entries.clear(); self.selected = None; self.retry_plan = None; self.privacy.clear(); self.image_preview = None; self.preview_error = None; self.message("Workspace cleared.");
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(RichText::new("LOCAL ONLY").strong().small());
@@ -818,24 +832,39 @@ impl eframe::App for App {
                     else { ui.label("Inspect a file and select it in the file list."); }
                 }
                 Page::Batch => {
-                    Self::heading(ui, "Batch tools", "Inspect, export or apply the same verified copy edit to all inspected files.");
+                    Self::heading(ui, "Batch tools", "Inspect, export or apply verified copy operations to matching files.");
                     ui.horizontal(|ui| {
-                        if ui.button("Inspect all").clicked() { self.inspect_indices((0..self.entries.len()).collect(), ctx); }
+                        ui.label("Filter by filename or format");
+                        ui.text_edit_singleline(&mut self.batch_filter);
+                        if ui.button("Clear").clicked() { self.batch_filter.clear(); }
+                    });
+                    let matched = self.entries.iter().filter(|e| self.batch_matches(e)).count();
+                    ui.label(format!("{matched} of {} files match. Batch operations use this filter.", self.entries.len()));
+                    ui.horizontal(|ui| {
+                        if ui.button("Inspect matching").clicked() {
+                            let indices = self.entries.iter().enumerate().filter(|(_, e)| self.batch_matches(e)).map(|(i, _)| i).collect();
+                            self.inspect_indices(indices, ctx);
+                        }
                         if ui.button("Retry errors / unfinished").clicked() {
-                            let indices = self.entries.iter().enumerate().filter(|(_, e)| e.report.is_none() || e.error.is_some()).map(|(i, _)| i).collect();
+                            let indices = self.entries.iter().enumerate().filter(|(_, e)| self.batch_matches(e) && (e.report.is_none() || e.error.is_some())).map(|(i, _)| i).collect();
                             self.inspect_indices(indices, ctx);
                         }
                         self.export_selector(ui);
-                        if ui.button("Export all").clicked() { self.export_reports(true, ctx); }
+                        if ui.button("Export matching").clicked() { self.export_reports(true, ctx); }
                     });
                     egui::ScrollArea::vertical().max_height(200.0).id_salt("batch-list").show(ui, |ui| {
-                        for e in &self.entries {
+                        for e in self.entries.iter().filter(|e| self.batch_matches(e)) {
                             let status = if e.error.is_some() { "Failed" } else if e.report.is_some() { "Inspected" } else { "Pending" };
                             ui.label(format!("{status} — {}", e.path.display()));
                             if let Some(error) = &e.error { ui.label(error); }
                         }
                     });
                     ui.separator();
+                    if let Some(plan) = &self.retry_plan {
+                        if !plan.paths.is_empty() && ui.button(format!("Retry {} failed / unfinished copy operations", plan.paths.len())).clicked() {
+                            self.pending = Some(plan.clone());
+                        }
+                    }
                     self.edit_form(ui, true);
                     ui.separator();
                     ui.heading("Metadata-based naming");
