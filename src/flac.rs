@@ -139,7 +139,7 @@ fn hash_remaining(file: &mut File, cancel: &AtomicBool) -> Result<[u8; 32], Stri
     Ok(hash.finalize().into())
 }
 
-pub fn edit(input: &Path, output: &Path, changes: &[Change], cancel: &AtomicBool) -> Result<BTreeMap<String, Value>, String> {
+pub(crate) fn edit(input: &Path, output: &Path, changes: &[Change], cancel: &AtomicBool) -> Result<BTreeMap<String, Value>, String> {
     if changes.iter().any(|c| !FIELDS.contains(&c.field.as_str())) { return Err("Unsupported FLAC field".into()); }
     let mut source = File::open(input).map_err(|e| e.to_string())?;
     let mut blocks = read_blocks(&mut source, cancel)?;
@@ -180,7 +180,8 @@ pub fn edit(input: &Path, output: &Path, changes: &[Change], cancel: &AtomicBool
     drop(dest);
     let mut check = File::open(output).map_err(|e| e.to_string())?;
     let verified = read_blocks(&mut check, cancel)?;
-    if verified != blocks || hash_remaining(&mut check, cancel)? != <[u8; 32]>::from(hash.finalize()) {
+    let expected: [u8; 32] = hash.finalize().into();
+    if verified != blocks || hash_remaining(&mut check, cancel)? != expected {
         return Err("FLAC block or audio payload verification failed".into());
     }
     let after = fields(&verified)?;
